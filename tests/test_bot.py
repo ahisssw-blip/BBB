@@ -164,7 +164,8 @@ class BotIntegrationTests(unittest.TestCase):
         offer_id, original_hash = self._new_offer(capacity=3)
         raw_token = secrets.token_urlsafe(24)
         additional_hash = hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
-        self.assertTrue(database.db_store_offer_link(offer_id, additional_hash))
+        saved_link = database.db_get_or_create_offer_link(offer_id, additional_hash, raw_token)
+        self.assertEqual(saved_link["token_value"], raw_token)
 
         original_offer, original_claim, original_status = database.db_claim_offer(
             original_hash, 1101
@@ -175,6 +176,64 @@ class BotIntegrationTests(unittest.TestCase):
         self.assertEqual(original_offer["id"], offer_id)
         self.assertEqual(extra_offer["id"], offer_id)
         self.assertNotEqual(original_claim["id"], extra_claim["id"])
+
+    def test_offer_link_is_reused_until_explicitly_changed(self):
+        offer_id, _ = self._new_offer(capacity=3)
+        first_token = secrets.token_urlsafe(24)
+        first_hash = hashlib.sha256(first_token.encode("utf-8")).hexdigest()
+        first_link = database.db_get_or_create_offer_link(offer_id, first_hash, first_token)
+        self.assertEqual(first_link["token_value"], first_token)
+
+        unused_token = secrets.token_urlsafe(24)
+        unused_hash = hashlib.sha256(unused_token.encode("utf-8")).hexdigest()
+        repeated_link = database.db_get_or_create_offer_link(offer_id, unused_hash, unused_token)
+        self.assertEqual(repeated_link["token_value"], first_token)
+
+        replacement_token = secrets.token_urlsafe(24)
+        replacement_hash = hashlib.sha256(replacement_token.encode("utf-8")).hexdigest()
+        replacement_link = database.db_get_or_create_offer_link(
+            offer_id, replacement_hash, replacement_token, force_new=True
+        )
+        self.assertEqual(replacement_link["token_value"], replacement_token)
+        current_link = database.db_get_or_create_offer_link(offer_id, unused_hash, unused_token)
+        self.assertEqual(current_link["token_value"], replacement_token)
+
+        self.assertEqual(database.db_claim_offer(first_hash, 1111)[2], "claimed")
+        self.assertEqual(database.db_claim_offer(replacement_hash, 1112)[2], "claimed")
+
+    def test_offer_creation_saves_the_initial_fixed_link(self):
+        token = secrets.token_urlsafe(24)
+        token_hash = hashlib.sha256(token.encode("utf-8")).hexdigest()
+        offer_id, _ = database.db_create_offer(
+            token_hash,
+            "رابط ثابت",
+            3,
+            self._offer_deadline(60),
+            {"usdt": {"price": "5", "wallet_trc20": "T-wallet"}},
+            777,
+            link_token=token,
+        )
+        candidate = secrets.token_urlsafe(24)
+        candidate_hash = hashlib.sha256(candidate.encode("utf-8")).hexdigest()
+        saved = database.db_get_or_create_offer_link(offer_id, candidate_hash, candidate)
+        self.assertEqual(saved["token_value"], token)
+        self.assertEqual(saved["token_hash"], token_hash)
+
+    def test_legacy_offer_link_hash_table_migrates_for_fixed_link_storage(self):
+        with database.db_lock:
+            conn = database.get_db()
+            conn.execute("DROP INDEX idx_offer_links_current")
+            conn.execute("ALTER TABLE offer_links DROP COLUMN token_value")
+            conn.execute("ALTER TABLE offer_links DROP COLUMN is_current")
+            conn.commit()
+
+        database.init_db()
+        with database.db_lock:
+            columns = {
+                row[1] for row in database.get_db().execute("PRAGMA table_info(offer_links)")
+            }
+        self.assertIn("token_value", columns)
+        self.assertIn("is_current", columns)
 
     def test_offer_can_be_stopped_restarted_and_reenabled_after_deadline_edit(self):
         offer_id, _ = self._new_offer()
@@ -238,12 +297,51 @@ class BotIntegrationTests(unittest.TestCase):
         _, keyboard = _offer_detail(offer_id)
         callbacks = [button.callback_data for row in keyboard.inline_keyboard for button in row]
         self.assertIn(f"offer_admin:link:{offer_id}", callbacks)
+        self.assertIn(f"offer_admin:change_link:{offer_id}", callbacks)
         self.assertIn(f"offer_admin:expiry:{offer_id}", callbacks)
         self.assertIn(f"offer_admin:close:{offer_id}", callbacks)
+        fixed_url = "https://t.me/example_bot?start=offer_stable-token"
+        link_text, link_keyboard = _offer_detail(offer_id, fixed_url)
+        self.assertIn(f"<code>{fixed_url}</code>", link_text)
+        self.assertTrue(
+            any(button.url == fixed_url for row in link_keyboard.inline_keyboard for button in row)
+        )
         database.db_set_offer_status(offer_id, "closed")
         _, keyboard = _offer_detail(offer_id)
         callbacks = [button.callback_data for row in keyboard.inline_keyboard for button in row]
         self.assertIn(f"offer_admin:activate:{offer_id}", callbacks)
+
+    def test_admin_offer_card_reuses_fixed_link_and_change_button_rotates_it(self):
+        from handlers.offers import offer_admin_callback
+
+        class BotWithUsername(FakeBot):
+            async def get_me(self):
+                return SimpleNamespace(username="example_bot")
+
+        offer_id, _ = self._new_offer(capacity=4)
+        context = SimpleNamespace(bot=BotWithUsername(), user_data={})
+        first_query = FakeQuery(f"offer_admin:detail:{offer_id}")
+        update = SimpleNamespace(callback_query=first_query, effective_user=FakeUser(777))
+        asyncio.run(offer_admin_callback(update, context, first_query.data))
+        first_text = first_query.edits[0][0]
+        first_link = database.db_get_current_offer_link(offer_id)
+        self.assertIn(first_link["token_value"], first_text)
+
+        second_query = FakeQuery(f"offer_admin:detail:{offer_id}")
+        update.callback_query = second_query
+        asyncio.run(offer_admin_callback(update, context, second_query.data))
+        second_link = database.db_get_current_offer_link(offer_id)
+        self.assertEqual(first_link["token_value"], second_link["token_value"])
+        self.assertIn(first_link["token_value"], second_query.edits[0][0])
+
+        change_query = FakeQuery(f"offer_admin:change_link:{offer_id}")
+        update.callback_query = change_query
+        asyncio.run(offer_admin_callback(update, context, change_query.data))
+        changed_link = database.db_get_current_offer_link(offer_id)
+        self.assertNotEqual(first_link["token_value"], changed_link["token_value"])
+        self.assertIn(changed_link["token_value"], change_query.edits[0][0])
+        self.assertEqual(database.db_claim_offer(first_link["token_hash"], 1121)[2], "claimed")
+        self.assertEqual(database.db_claim_offer(changed_link["token_hash"], 1122)[2], "claimed")
 
     def test_referral_lifecycle_is_counted_on_channel_acceptance_and_revocable(self):
         settings = database.db_get_referral_settings()
