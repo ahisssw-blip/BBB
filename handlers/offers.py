@@ -198,6 +198,21 @@ def _fmt_time(value: str | None) -> str:
         return "غير محدد"
 
 
+def _fmt_user_deadline(value: str | None) -> str:
+    """Format an offer deadline clearly for users in Damascus local time."""
+    if not value:
+        return "غير محدد"
+    try:
+        dt = datetime.datetime.fromisoformat(value)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=datetime.timezone.utc)
+        return dt.astimezone(datetime.timezone(datetime.timedelta(hours=3))).strftime(
+            "%Y/%m/%d بتمام الساعة %I:%M %p"
+        )
+    except (ValueError, TypeError):
+        return str(value)
+
+
 def _parse_offer_deadline(value: str) -> datetime.datetime:
     """Parse an admin-entered Damascus-local deadline and return it in UTC."""
     try:
@@ -394,7 +409,7 @@ def _claim_card(claim: dict, payment: dict | None) -> tuple[str, InlineKeyboardM
             f"سينتهي في تمام الساعة <b>{_fmt_time(expires)}</b>.\n"
         )
     else:
-        timer_text = f"ينتهي العرض في <b>{_fmt_date(expires)}</b>.\n"
+        timer_text = f"ينتهي العرض بتاريخ <b>{_fmt_user_deadline(expires)}</b>.\n"
     head = f"🎁 <b>{title}</b>\n{timer_text}باقي <b>{_remaining_label(expires)}</b>.\n\n"
     reviewed_or_approved = bool(payment and payment.get("status") in {"pending", "approved"})
     if not reviewed_or_approved and (
@@ -852,6 +867,7 @@ async def offer_user_callback(
             context.user_data.pop("offer_waiting_payment_id", None)
             await _notify_admins_txid(context, updated)
             await _delete_offer_claim_card(context, updated)
+            await _notify_user_payment_received(context, updated)
             await query.answer("تم إرسال إشعارك إلى الإدارة للمراجعة.")
             return True
     except (ValueError, IndexError):
@@ -956,6 +972,7 @@ async def offer_user_text_input(
     context.user_data.pop("offer_waiting_payment_id", None)
     await _notify_admins_txid(context, updated)
     await _delete_offer_claim_card(context, updated)
+    await _notify_user_payment_received(context, updated)
     return True
 
 
@@ -1052,6 +1069,7 @@ async def offer_user_receipt_input(update: Update, context: ContextTypes.DEFAULT
     context.user_data.pop("offer_waiting_payment_id", None)
     await _notify_admins_txid(context, updated)
     await _delete_offer_claim_card(context, updated)
+    await _notify_user_payment_received(context, updated)
     return True
 
 
@@ -1107,6 +1125,28 @@ async def _delete_offer_claim_card(context, payment: dict) -> None:
         )
         return
     db_clear_offer_claim_view(int(claim["id"]), int(payment["user_id"]))
+
+
+async def _notify_user_payment_received(context, payment: dict) -> None:
+    """Confirm receipt after the payment notice is sent and the offer card is removed."""
+    try:
+        await context.bot.send_message(
+            chat_id=int(payment["user_id"]),
+            text=(
+                "تم استلام طلب اشتراكك ✅\n\n"
+                "تم إرسال بيانات الدفع إلى الإدارة، يرجى الانتظار قليلاً حتى يتم التحقق "
+                "من عملية الدفع وإرسال النتيجة إليك."
+            ),
+        )
+    except Forbidden:
+        db_mark_user_blocked(int(payment["user_id"]))
+        logger.error("Could not confirm payment receipt because the user blocked the bot")
+    except TelegramError:
+        logger.warning(
+            "Could not send payment receipt confirmation to user %s",
+            payment["user_id"],
+            exc_info=True,
+        )
 
 
 async def _notify_admins_txid(context, payment: dict) -> None:
