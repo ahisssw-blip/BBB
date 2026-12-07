@@ -1,6 +1,7 @@
 """SQLite storage and schema migration helpers for the bot."""
 
 import datetime
+import hashlib
 import json
 import logging
 import sqlite3
@@ -272,6 +273,8 @@ def init_db() -> None:
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 offer_id INTEGER NOT NULL,
                 token_hash TEXT NOT NULL UNIQUE,
+                token_value TEXT NOT NULL DEFAULT '',
+                is_current INTEGER NOT NULL DEFAULT 0,
                 created_at TEXT NOT NULL,
                 FOREIGN KEY (offer_id) REFERENCES offers(id) ON DELETE CASCADE
             );
@@ -675,6 +678,12 @@ def init_db() -> None:
         _ensure_column(conn, "messages_log", "msg_type", "TEXT DEFAULT 'text'")
         _ensure_column(conn, "offers", "expiration_mode", "TEXT NOT NULL DEFAULT 'global'")
         _ensure_column(conn, "offers", "description", "TEXT NOT NULL DEFAULT ''")
+        _ensure_column(conn, "offer_links", "token_value", "TEXT NOT NULL DEFAULT ''")
+        _ensure_column(conn, "offer_links", "is_current", "INTEGER NOT NULL DEFAULT 0")
+        conn.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS idx_offer_links_current "
+            "ON offer_links(offer_id) WHERE is_current=1"
+        )
         _ensure_column(conn, "offer_claims", "expires_at", "TEXT NOT NULL DEFAULT ''")
         _ensure_column(conn, "offer_claims", "expiration_notice_sent", "INTEGER NOT NULL DEFAULT 0")
         offer_settings_columns = {
@@ -3522,9 +3531,15 @@ def db_create_offer(
     payment_settings: dict[str, dict[str, str]],
     created_by: int | None = None,
     description: str = "",
+    link_token: str | None = None,
 ) -> tuple[int, str]:
     if not token_hash or not title.strip():
         raise ValueError("Offer token and title are required")
+    if (
+        link_token is not None
+        and hashlib.sha256(link_token.encode("utf-8")).hexdigest() != token_hash
+    ):
+        raise ValueError("Offer link token does not match its hash")
     if not 1 <= int(capacity) <= 10000:
         raise ValueError("Offer capacity must be between 1 and 10000")
     if isinstance(expires_at, str):
@@ -3567,8 +3582,16 @@ def db_create_offer(
                 description,
             ),
         )
+        offer_id = int(cursor.lastrowid)
+        if link_token is not None:
+            conn.execute(
+                """INSERT INTO offer_links
+                   (offer_id,token_hash,token_value,is_current,created_at)
+                   VALUES (?,?,?,1,?)""",
+                (offer_id, token_hash, link_token, now.isoformat()),
+            )
         conn.commit()
-        return int(cursor.lastrowid), expires.isoformat()
+        return offer_id, expires.isoformat()
 
 
 def db_get_offer(offer_id: int) -> dict[str, Any] | None:
@@ -3599,20 +3622,68 @@ def db_get_offer_by_token(token_hash: str) -> dict[str, Any] | None:
         return dict(row) if row else None
 
 
-def db_store_offer_link(offer_id: int, token_hash: str) -> bool:
-    if not token_hash:
-        return False
+def db_get_current_offer_link(offer_id: int) -> dict[str, Any] | None:
+    with db_lock:
+        row = (
+            get_db()
+            .execute(
+                """SELECT token_hash,token_value,created_at FROM offer_links
+               WHERE offer_id=? AND is_current=1 AND token_value<>''
+               ORDER BY id DESC LIMIT 1""",
+                (int(offer_id),),
+            )
+            .fetchone()
+        )
+        return dict(row) if row else None
+
+
+def db_get_or_create_offer_link(
+    offer_id: int,
+    token_hash: str,
+    token_value: str,
+    force_new: bool = False,
+) -> dict[str, Any] | None:
+    if not token_hash or not token_value:
+        return None
+    if hashlib.sha256(token_value.encode("utf-8")).hexdigest() != token_hash:
+        raise ValueError("Offer link token does not match its hash")
     now = datetime.datetime.now(datetime.timezone.utc).isoformat()
     with db_lock:
         conn = get_db()
-        if not conn.execute("SELECT 1 FROM offers WHERE id=?", (int(offer_id),)).fetchone():
-            return False
-        cursor = conn.execute(
-            "INSERT OR IGNORE INTO offer_links(offer_id,token_hash,created_at) VALUES (?,?,?)",
-            (int(offer_id), token_hash, now),
-        )
-        conn.commit()
-        return cursor.rowcount == 1
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            if not conn.execute("SELECT 1 FROM offers WHERE id=?", (int(offer_id),)).fetchone():
+                conn.rollback()
+                return None
+            current = conn.execute(
+                """SELECT token_hash,token_value,created_at FROM offer_links
+                   WHERE offer_id=? AND is_current=1 AND token_value<>''
+                   ORDER BY id DESC LIMIT 1""",
+                (int(offer_id),),
+            ).fetchone()
+            if current and not force_new:
+                conn.commit()
+                return dict(current)
+            conn.execute("UPDATE offer_links SET is_current=0 WHERE offer_id=?", (int(offer_id),))
+            cursor = conn.execute(
+                """INSERT OR IGNORE INTO offer_links
+                   (offer_id,token_hash,token_value,is_current,created_at)
+                   VALUES (?,?,?,1,?)""",
+                (int(offer_id), token_hash, token_value, now),
+            )
+            if cursor.rowcount != 1:
+                conn.rollback()
+                return None
+            row = conn.execute(
+                """SELECT token_hash,token_value,created_at FROM offer_links
+                   WHERE offer_id=? AND is_current=1 ORDER BY id DESC LIMIT 1""",
+                (int(offer_id),),
+            ).fetchone()
+            conn.commit()
+            return dict(row) if row else None
+        except Exception:
+            conn.rollback()
+            raise
 
 
 def db_list_offers(limit: int = 6, offset: int = 0) -> list[sqlite3.Row]:
