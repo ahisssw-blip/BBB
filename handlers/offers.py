@@ -41,6 +41,8 @@ from database import (
     db_set_offer_payment_enabled,
     db_set_offer_public_visa_url,
     db_set_offer_status,
+    db_store_offer_link,
+    db_update_offer_expiry,
     db_submit_offer_payment_txid,
     db_submit_offer_payment_receipt,
     db_submit_offer_visa_paid,
@@ -1452,17 +1454,34 @@ def _offer_detail(offer_id: int) -> tuple[str, InlineKeyboardMarkup]:
         f"الحالة: <b>{status}</b>\nالحجوزات: <b>{offer['claimed_count']}/{offer['capacity']}</b>\n"
         f"طرق الدفع الفعالة: {html.escape(active_method_labels)}\n"
         f"{timer_details}تاريخ الإنشاء: {_fmt_date(offer['created_at'])}\n"
-        f"الرابط السري يُعرض عند إنشائه فقط؛ تخزين قاعدة البيانات يحتفظ ببصمة الرمز لا بالرمز نفسه.\n"
+        f"يمكن إصدار رابط للعرض من هذه البطاقة في أي وقت؛ الروابط تبقى مرتبطة به وتعمل عند تشغيله.\n"
+        f"إيقاف العرض يمنع الحجوزات الجديدة ولا يلغي تلقائياً طلبات الدفع القائمة.\n"
         f"طلبات الدفع المسجلة: {db_count_offer_payments(offer_id)} (قيد المراجعة: {db_count_offer_payments(offer_id, 'pending')})"
     )
     rows = [
         [InlineKeyboardButton("🧾 سجل الدفعات", callback_data=f"offer_admin:logs:{offer_id}:0")],
+        [InlineKeyboardButton("🔗 إصدار رابط العرض", callback_data=f"offer_admin:link:{offer_id}")],
+        [
+            InlineKeyboardButton(
+                "🕓 تعديل وقت الانتهاء", callback_data=f"offer_admin:expiry:{offer_id}"
+            )
+        ],
     ]
     if offer["status"] in {"active", "sold_out"} and (
-        offer.get("expiration_mode") == "per_user" or not _is_expired(offer["expires_at"])
+        offer.get("expiration_mode") == "per_user" or not campaign_expired
     ):
         rows.append(
             [InlineKeyboardButton("⏹ إيقاف العرض", callback_data=f"offer_admin:close:{offer_id}")]
+        )
+    elif offer["status"] == "closed" and (
+        offer.get("expiration_mode") == "per_user" or not campaign_expired
+    ):
+        rows.append(
+            [
+                InlineKeyboardButton(
+                    "▶️ تشغيل العرض", callback_data=f"offer_admin:activate:{offer_id}"
+                )
+            ]
         )
     rows.append([InlineKeyboardButton("🔙 رجوع", callback_data="offer_admin:list:0")])
     return text, InlineKeyboardMarkup(rows)
@@ -1801,6 +1820,9 @@ async def offer_admin_callback(
                 context, query, text, reply_markup=keyboard, parse_mode=ParseMode.HTML
             )
         elif action == "detail" and len(parts) == 3:
+            flow = context.user_data.get("offer_admin_flow")
+            if flow and flow.get("kind") == "offer_expiry":
+                context.user_data.pop("offer_admin_flow", None)
             text, keyboard = _offer_detail(int(parts[2]))
             await _safe_edit_callback_text(
                 context,
@@ -1815,9 +1837,77 @@ async def offer_admin_callback(
             await _safe_edit_callback_text(
                 context, query, text, reply_markup=keyboard, parse_mode=ParseMode.HTML
             )
-        elif action == "close" and len(parts) == 3:
-            db_set_offer_status(int(parts[2]), "closed")
-            text, keyboard = _offer_detail(int(parts[2]))
+        elif action == "link" and len(parts) == 3:
+            offer_id = int(parts[2])
+            offer = db_get_offer(offer_id)
+            if not offer:
+                await query.answer("العرض غير موجود.", show_alert=True)
+                return True
+            bot = await context.bot.get_me()
+            if not bot.username:
+                await query.answer("اسم مستخدم البوت غير مضبوط.", show_alert=True)
+                return True
+            token = secrets.token_urlsafe(24)
+            token_hash = hashlib.sha256(token.encode("utf-8")).hexdigest()
+            if not db_store_offer_link(offer_id, token_hash):
+                await query.answer("تعذر إصدار الرابط؛ حاول مجدداً.", show_alert=True)
+                return True
+            link = f"https://t.me/{bot.username}?start=offer_{token}"
+            await _safe_edit_callback_text(
+                context,
+                query,
+                f"🔗 رابط صالح للعرض #{offer_id}:\n<code>{html.escape(link)}</code>\n\n"
+                "احفظه أو أرسله للمستخدمين. إصدار رابط جديد لا يعطّل الروابط السابقة.",
+                reply_markup=InlineKeyboardMarkup(
+                    [
+                        [InlineKeyboardButton("فتح الرابط", url=link)],
+                        [
+                            InlineKeyboardButton(
+                                "رجوع إلى العرض", callback_data=f"offer_admin:detail:{offer_id}"
+                            )
+                        ],
+                    ]
+                ),
+                parse_mode=ParseMode.HTML,
+                disable_web_page_preview=True,
+            )
+        elif action == "expiry" and len(parts) == 3:
+            offer_id = int(parts[2])
+            offer = db_get_offer(offer_id)
+            if not offer:
+                await query.answer("العرض غير موجود.", show_alert=True)
+                return True
+            context.user_data["offer_admin_flow"] = {"kind": "offer_expiry", "offer_id": offer_id}
+            suggested_deadline = (_utc_now() + datetime.timedelta(hours=1)).astimezone(
+                datetime.timezone(datetime.timedelta(hours=3))
+            )
+            await _safe_edit_callback_text(
+                context,
+                query,
+                f"أرسل الموعد الجديد لانتهاء العرض #{offer_id} بتوقيت دمشق بالصيغة YYYY-MM-DD HH:MM.\n"
+                f"مثال: {suggested_deadline.strftime('%Y-%m-%d %H:%M')} (بحد أقصى أسبوع من الآن).\n"
+                "سيُحدّث الموعد الموحد للحجوزات ومحاولات الدفع غير المرسلة للمراجعة. الطلبات قيد المراجعة تبقى كما هي.",
+                reply_markup=InlineKeyboardMarkup(
+                    [
+                        [
+                            InlineKeyboardButton(
+                                "إلغاء والعودة للعرض",
+                                callback_data=f"offer_admin:detail:{offer_id}",
+                            )
+                        ]
+                    ]
+                ),
+            )
+        elif action in {"close", "activate"} and len(parts) == 3:
+            offer_id = int(parts[2])
+            target_status = "closed" if action == "close" else "active"
+            changed = db_set_offer_status(offer_id, target_status)
+            if not changed:
+                await query.answer(
+                    "تعذر تنفيذ الإجراء. قد يكون موعد العرض منتهياً، أو أن حالته لا تسمح به.",
+                    show_alert=True,
+                )
+            text, keyboard = _offer_detail(offer_id)
             await _safe_edit_callback_text(
                 context, query, text, reply_markup=keyboard, parse_mode=ParseMode.HTML
             )
@@ -1991,6 +2081,46 @@ async def offer_admin_text_input(update: Update, context: ContextTypes.DEFAULT_T
         await message.delete()
     except TelegramError:
         pass
+    if kind == "offer_expiry":
+        offer_id = int(flow["offer_id"])
+        try:
+            deadline = _parse_offer_deadline(text)
+        except ValueError as exc:
+            await _edit_admin_prompt(
+                context,
+                flow,
+                f"{exc}. أعد إدخال الموعد بصيغة YYYY-MM-DD HH:MM.",
+                InlineKeyboardMarkup(
+                    [
+                        [
+                            InlineKeyboardButton(
+                                "إلغاء والعودة للعرض",
+                                callback_data=f"offer_admin:detail:{offer_id}",
+                            )
+                        ]
+                    ]
+                ),
+            )
+            return True
+        try:
+            updated = db_update_offer_expiry(offer_id, deadline)
+        except ValueError as exc:
+            await _edit_admin_prompt(
+                context,
+                flow,
+                f"{exc}. أعد إدخال الموعد بصيغة YYYY-MM-DD HH:MM.",
+            )
+            return True
+        context.user_data.pop("offer_admin_flow", None)
+        card, keyboard = _offer_detail(offer_id)
+        await _replace_admin_current_card(
+            context,
+            update.effective_user.id,
+            ("✅ تم تحديث موعد انتهاء العرض.\n\n" if updated else "العرض غير موجود.\n\n") + card,
+            keyboard,
+            ParseMode.HTML,
+        )
+        return True
     if kind == "offer_create":
         step = flow["step"]
         if step == "title":
