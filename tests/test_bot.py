@@ -1027,6 +1027,30 @@ class BotIntegrationTests(unittest.TestCase):
         self.assertEqual(bot.deleted, [(user_id, 8120)])
         self.assertEqual(database.db_get_offer_claim(claim["id"], user_id)["view_message_id"], 7001)
 
+    def test_submitted_offer_card_is_deleted_after_payment_notice(self):
+        from handlers.offers import _delete_offer_claim_card
+
+        user_id = 1294
+        database.db_upsert_user(FakeUser(user_id))
+        offer_id, token_hash = self._new_offer(capacity=1)
+        _, claim, _ = database.db_claim_offer(token_hash, user_id)
+        database.db_set_offer_claim_view(claim["id"], user_id, user_id, 8124)
+        payment_id, _ = database.db_create_offer_payment(
+            offer_id, claim["id"], user_id, "usdt", "5"
+        )
+        bot = FakeBot()
+
+        asyncio.run(
+            _delete_offer_claim_card(
+                SimpleNamespace(bot=bot), database.db_get_offer_payment(payment_id)
+            )
+        )
+
+        self.assertEqual(bot.deleted, [(user_id, 8124)])
+        saved_claim = database.db_get_offer_claim(claim["id"], user_id)
+        self.assertIsNone(saved_claim["view_message_id"])
+        self.assertIsNone(saved_claim["view_chat_id"])
+
     def test_offer_expiry_sweep_skips_submitted_review_requests(self):
         offer_id, token_hash = self._new_offer(capacity=2, duration=60)
         _, submitted_claim, _ = database.db_claim_offer(token_hash, 1221)
