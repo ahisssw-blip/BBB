@@ -127,6 +127,9 @@ class BotIntegrationTests(unittest.TestCase):
         database.close_db()
         self.temp_dir.cleanup()
 
+    def _offer_deadline(self, minutes=60):
+        return datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(minutes=minutes)
+
     def _new_offer(self, capacity=2, duration=60):
         raw_token = hashlib.sha256(os.urandom(24)).hexdigest()
         token_hash = hashlib.sha256(raw_token.encode()).hexdigest()
@@ -134,7 +137,7 @@ class BotIntegrationTests(unittest.TestCase):
             token_hash,
             "اختبار عرض",
             capacity,
-            duration,
+            self._offer_deadline(duration),
             {"usdt": {"price": "5", "wallet_trc20": "T-wallet"}},
             777,
         )
@@ -447,18 +450,47 @@ class BotIntegrationTests(unittest.TestCase):
         self.assertIsNone(claim)
         self.assertEqual(database.db_get_offer(offer_id)["status"], "expired")
 
-    def test_offer_timer_starts_per_user_on_first_open(self):
-        _, token_hash = self._new_offer(capacity=3, duration=30)
-        before = datetime.datetime.now(datetime.timezone.utc)
+    def test_offer_deadline_parser_uses_absolute_damascus_time(self):
+        from handlers.offers import _parse_offer_deadline
+
+        damascus_tz = datetime.timezone(datetime.timedelta(hours=3))
+        local_future = (datetime.datetime.now(damascus_tz) + datetime.timedelta(hours=2)).replace(
+            second=0, microsecond=0
+        )
+        parsed = _parse_offer_deadline(local_future.strftime("%Y-%m-%d %H:%M"))
+        self.assertEqual(parsed, local_future.astimezone(datetime.timezone.utc))
+        with self.assertRaises(ValueError):
+            _parse_offer_deadline("invalid date")
+        local_past = (datetime.datetime.now(damascus_tz) - datetime.timedelta(hours=1)).strftime(
+            "%Y-%m-%d %H:%M"
+        )
+        with self.assertRaises(ValueError):
+            _parse_offer_deadline(local_past)
+
+    def test_offer_claims_share_campaign_expiry_from_creation_time(self):
+        offer_id, token_hash = self._new_offer(capacity=3, duration=30)
+        campaign_expiry = datetime.datetime.fromisoformat(
+            database.db_get_offer(offer_id)["expires_at"]
+        )
         _, first_claim, first_status = database.db_claim_offer(token_hash, 1211)
         _, second_claim, second_status = database.db_claim_offer(token_hash, 1212)
-        after = datetime.datetime.now(datetime.timezone.utc)
         self.assertEqual((first_status, second_status), ("claimed", "claimed"))
         for claim, expected_user_id in ((first_claim, 1211), (second_claim, 1212)):
-            expiry = datetime.datetime.fromisoformat(claim["expires_at"])
             self.assertEqual(claim["user_id"], expected_user_id)
-            self.assertGreaterEqual(expiry, before + datetime.timedelta(minutes=30))
-            self.assertLessEqual(expiry, after + datetime.timedelta(minutes=30))
+            self.assertEqual(datetime.datetime.fromisoformat(claim["expires_at"]), campaign_expiry)
+
+    def test_legacy_per_user_offer_keeps_its_individual_expiry(self):
+        offer_id, token_hash = self._new_offer(capacity=3, duration=30)
+        with database.db_lock:
+            conn = database.get_db()
+            conn.execute("UPDATE offers SET expiration_mode='per_user' WHERE id=?", (offer_id,))
+            conn.commit()
+        before = datetime.datetime.now(datetime.timezone.utc)
+        _, claim, status = database.db_claim_offer(token_hash, 1213)
+        self.assertEqual(status, "claimed")
+        expiry = datetime.datetime.fromisoformat(claim["expires_at"])
+        self.assertGreaterEqual(expiry, before + datetime.timedelta(minutes=30))
+        self.assertLessEqual(expiry, before + datetime.timedelta(minutes=30, seconds=1))
 
     def test_offer_card_shows_offer_times_and_hides_visa_url_in_button(self):
         import json
@@ -473,15 +505,15 @@ class BotIntegrationTests(unittest.TestCase):
             "title": "عرض تجريبي",
             "duration_minutes": 30,
             "claim_expires_at": future,
+            "expiration_mode": "global",
             "offer_status": "active",
             "payment_settings_json": json.dumps({"visa": {"price": "12.50"}}, ensure_ascii=False),
         }
         text, _ = _claim_card(claim, None)
-        self.assertIn("العرض متاح لحسابك لمدة <b>30 دقيقة</b> من لحظة دخولك.", text)
-        self.assertIn("بدأ العرض لحسابك الساعة <b>", text)
-        self.assertIn("سينتهي في تمام الساعة <b>", text)
+        self.assertIn("ينتهي العرض في <b>", text)
         self.assertIn("باقي <b>", text)
-        self.assertNotIn("202", text)
+        self.assertNotIn("من لحظة دخولك", text)
+        self.assertNotIn("بدأ العرض لحسابك", text)
         visa_payment = {
             "gateway": "visa",
             "status": "awaiting_external_payment",
@@ -557,7 +589,7 @@ class BotIntegrationTests(unittest.TestCase):
             token_hash,
             "عرض التفاصيل",
             2,
-            60,
+            self._offer_deadline(60),
             {"usdt": {"price": "5", "wallet_trc20": "T-wallet"}},
             777,
             description="وصف الاشتراك\nيشمل جميع المزايا.",
@@ -614,7 +646,7 @@ class BotIntegrationTests(unittest.TestCase):
             token_hash,
             "عرض بصورة",
             1,
-            60,
+            self._offer_deadline(60),
             {"usdt": {"price": "5", "wallet_trc20": "T-wallet"}},
             777,
             description="تفاصيل العرض",
@@ -649,7 +681,7 @@ class BotIntegrationTests(unittest.TestCase):
             token_hash,
             "عرض محجوب",
             1,
-            60,
+            self._offer_deadline(60),
             {"usdt": {"price": "5", "wallet_trc20": "T-wallet"}},
             777,
         )
@@ -746,7 +778,7 @@ class BotIntegrationTests(unittest.TestCase):
                     "step": "description",
                     "title": "عرض بلا تفاصيل",
                     "capacity": 3,
-                    "duration": 60,
+                    "expires_at": self._offer_deadline(60).isoformat(),
                     "payment_snapshot": {"usdt": database.db_get_offer_payment_settings("usdt")},
                     "enabled_methods": ["usdt"],
                 },
