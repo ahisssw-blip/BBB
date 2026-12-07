@@ -194,6 +194,23 @@ def _fmt_time(value: str | None) -> str:
         return "غير محدد"
 
 
+def _parse_offer_deadline(value: str) -> datetime.datetime:
+    """Parse an admin-entered Damascus-local deadline and return it in UTC."""
+    try:
+        local = datetime.datetime.strptime(value.strip(), "%Y-%m-%d %H:%M").replace(
+            tzinfo=datetime.timezone(datetime.timedelta(hours=3))
+        )
+    except ValueError as exc:
+        raise ValueError("أدخل الموعد بصيغة YYYY-MM-DD HH:MM") from exc
+    deadline = local.astimezone(datetime.timezone.utc)
+    remaining = (deadline - _utc_now()).total_seconds()
+    if remaining <= 0:
+        raise ValueError("يجب أن يكون وقت الانتهاء في المستقبل")
+    if remaining > 10080 * 60:
+        raise ValueError("يجب ألا يتجاوز وقت الانتهاء أسبوعاً من الآن")
+    return deadline
+
+
 def _remaining_label(value: str | None) -> str:
     try:
         end = datetime.datetime.fromisoformat(str(value))
@@ -357,21 +374,24 @@ def _claim_card(claim: dict, payment: dict | None) -> tuple[str, InlineKeyboardM
             else f"{duration // 60} ساعة و{duration % 60} دقيقة"
         )
     )
-    started_at = claim.get("claimed_at")
-    if not started_at and expires:
-        try:
-            end = datetime.datetime.fromisoformat(str(expires))
-            if end.tzinfo is None:
-                end = end.replace(tzinfo=datetime.timezone.utc)
-            started_at = (end - datetime.timedelta(minutes=duration)).isoformat()
-        except (ValueError, TypeError):
-            started_at = None
-    head = (
-        f"🎁 <b>{title}</b>\nالعرض متاح لحسابك لمدة <b>{duration_label}</b> من لحظة دخولك.\n"
-        f"بدأ العرض لحسابك الساعة <b>{_fmt_time(started_at)}</b>.\n"
-        f"سينتهي في تمام الساعة <b>{_fmt_time(expires)}</b>.\n"
-        f"باقي <b>{_remaining_label(expires)}</b>.\n\n"
-    )
+    if claim.get("expiration_mode") == "per_user":
+        started_at = claim.get("claimed_at")
+        if not started_at and expires:
+            try:
+                end = datetime.datetime.fromisoformat(str(expires))
+                if end.tzinfo is None:
+                    end = end.replace(tzinfo=datetime.timezone.utc)
+                started_at = (end - datetime.timedelta(minutes=duration)).isoformat()
+            except (ValueError, TypeError):
+                started_at = None
+        timer_text = (
+            f"العرض متاح لحسابك لمدة <b>{duration_label}</b> من لحظة دخولك.\n"
+            f"بدأ العرض لحسابك الساعة <b>{_fmt_time(started_at)}</b>.\n"
+            f"سينتهي في تمام الساعة <b>{_fmt_time(expires)}</b>.\n"
+        )
+    else:
+        timer_text = f"ينتهي العرض في <b>{_fmt_date(expires)}</b>.\n"
+    head = f"🎁 <b>{title}</b>\n{timer_text}باقي <b>{_remaining_label(expires)}</b>.\n\n"
     reviewed_or_approved = bool(payment and payment.get("status") in {"pending", "approved"})
     if not reviewed_or_approved and (
         _is_expired(expires) or claim.get("offer_status") in {"expired", "closed"}
@@ -1258,7 +1278,7 @@ def _offer_admin_home() -> tuple[str, InlineKeyboardMarkup]:
         "🎁 <b>إدارة العروض</b>\n\n"
         f"العروض المنشأة: <b>{db_count_offers()}</b>\n"
         f"وسائل الدفع الفعالة والجـاهزة للعروض الجديدة: <b>{active}/{len(METHOD_LABELS)}</b>\n\n"
-        "تبدأ مدة كل مستخدم عند فتح الرابط لأول مرة. تُحجز الحصة لمستخدمين فريدين، ويبقى الرابط متاحاً حتى اكتمال الحصة أو إيقافه يدوياً."
+        "وقت انتهاء العرض موحّد لجميع المستخدمين ويُحسب من وقت إنشائه. يُعرض لكل مستخدم الوقت المتبقي حتى الموعد المحدد."
     )
     keyboard = InlineKeyboardMarkup(
         [
@@ -1421,13 +1441,18 @@ def _offer_detail(offer_id: int) -> tuple[str, InlineKeyboardMarkup]:
     active_method_labels = (
         ", ".join(METHOD_LABELS[method] for method in active_methods) or "لا توجد"
     )
+    timer_details = (
+        f"المدة المحددة: {offer['duration_minutes']} دقيقة من أول فتح لكل مستخدم\n"
+        if offer.get("expiration_mode") == "per_user"
+        else f"ينتهي للجميع: {_fmt_date(offer['expires_at'])}\n"
+    )
     text = (
         f"🎁 <b>العرض #{offer['id']}</b>\n\nالعنوان: {html.escape(offer['title'])}\n"
         f"تفاصيل الاشتراك: {html.escape(str(offer.get('description') or 'لم تُضف تفاصيل.'))}\n"
         f"الحالة: <b>{status}</b>\nالحجوزات: <b>{offer['claimed_count']}/{offer['capacity']}</b>\n"
         f"طرق الدفع الفعالة: {html.escape(active_method_labels)}\n"
-        f"المدة المحددة: {offer['duration_minutes']} دقيقة من أول فتح لكل مستخدم\nتاريخ الإنشاء: {_fmt_date(offer['created_at'])}\n"
-        f"{'ينتهي: ' + _fmt_date(offer['expires_at']) if offer.get('expiration_mode') != 'per_user' else 'الرابط يبقى متاحاً حتى اكتمال الحصة أو إيقافه يدوياً.'}\n\nالرابط السري يُعرض عند إنشائه فقط؛ تخزين قاعدة البيانات يحتفظ ببصمة الرمز لا بالرمز نفسه.\n"
+        f"{timer_details}تاريخ الإنشاء: {_fmt_date(offer['created_at'])}\n"
+        f"الرابط السري يُعرض عند إنشائه فقط؛ تخزين قاعدة البيانات يحتفظ ببصمة الرمز لا بالرمز نفسه.\n"
         f"طلبات الدفع المسجلة: {db_count_offer_payments(offer_id)} (قيد المراجعة: {db_count_offer_payments(offer_id, 'pending')})"
     )
     rows = [
@@ -1588,7 +1613,7 @@ async def _finish_offer_creation(context, admin_id: int, flow: dict) -> None:
         token_hash,
         flow["title"],
         flow["capacity"],
-        flow["duration"],
+        flow["expires_at"],
         snapshot,
         admin_id,
         description=flow.get("description", ""),
@@ -1625,8 +1650,8 @@ async def _finish_offer_creation(context, admin_id: int, flow: dict) -> None:
         context,
         {},
         f"✅ تم إنشاء العرض #{offer_id}\n\nالعنوان: {html.escape(flow['title'])}"
-        f"\nالحصة: {flow['capacity']} مستخدم\nالمدة: {flow['duration']} دقيقة"
-        f"\nينتهي: {_fmt_date(expires)}\nوسائل الدفع: {', '.join(METHOD_LABELS[m] for m in ready)}"
+        f"\nالحصة: {flow['capacity']} مستخدم\nينتهي للجميع: {_fmt_date(expires)}"
+        f"\nوسائل الدفع: {', '.join(METHOD_LABELS[m] for m in ready)}"
         f"{description_line}\n\nالرابط (احتفظ به الآن؛ يظهر كاملاً مرة واحدة فقط):\n<code>{html.escape(link)}</code>",
         keyboard,
         ParseMode.HTML,
@@ -1753,7 +1778,7 @@ async def offer_admin_callback(
             await _safe_edit_callback_text(
                 context,
                 query,
-                "أدخل عدد المستخدمين المسموح (1–10000).\n\nالعنوان والتفاصيل وبيانات الدفع ستؤخذ من الإعدادات المسبقة وتُحفظ نسخة منها لهذا العرض. تبدأ مدة كل مستخدم عند فتح الرابط لأول مرة.",
+                "أدخل عدد المستخدمين المسموح (1–10000).\n\nالعنوان والتفاصيل وبيانات الدفع ستؤخذ من الإعدادات المسبقة وتُحفظ نسخة منها لهذا العرض. بعد ذلك ستحدد وقت انتهاء موحداً للعرض بتوقيت دمشق.",
                 reply_markup=InlineKeyboardMarkup(
                     [[InlineKeyboardButton("إلغاء", callback_data="offer_admin:home")]]
                 ),
@@ -1989,18 +2014,27 @@ async def offer_admin_text_input(update: Update, context: ContextTypes.DEFAULT_T
             except ValueError:
                 await _edit_admin_prompt(context, flow, "أدخل عدداً صحيحاً بين 1 و10000.")
                 return True
-            flow.update(step="duration", capacity=capacity)
+            flow.update(step="expires_at", capacity=capacity)
+            suggested_deadline = (_utc_now() + datetime.timedelta(hours=1)).astimezone(
+                datetime.timezone(datetime.timedelta(hours=3))
+            )
+            example = suggested_deadline.strftime("%Y-%m-%d %H:%M")
             await _edit_admin_prompt(
-                context, flow, "أدخل مدة صلاحية العرض بالدقائق (مثلاً 30 أو 60، بحد أقصى أسبوع)."
+                context,
+                flow,
+                "أدخل وقت انتهاء العرض بتوقيت دمشق بالصيغة YYYY-MM-DD HH:MM.\n"
+                f"مثال: {example} (بحد أقصى أسبوع من الآن).",
             )
             return True
-        if step == "duration":
+        if step == "expires_at":
             try:
-                duration = int(text)
-                if not 1 <= duration <= 10080:
-                    raise ValueError
-            except ValueError:
-                await _edit_admin_prompt(context, flow, "أدخل عدداً صحيحاً من الدقائق بين 1 و10080.")
+                expires_at = _parse_offer_deadline(text)
+            except ValueError as exc:
+                await _edit_admin_prompt(
+                    context,
+                    flow,
+                    f"{exc}. أعد إدخال الموعد بصيغة YYYY-MM-DD HH:MM.",
+                )
                 return True
             snapshot = {method: db_get_offer_payment_settings(method) for method in METHOD_LABELS}
             snapshot = {
@@ -2016,7 +2050,7 @@ async def offer_admin_text_input(update: Update, context: ContextTypes.DEFAULT_T
                 )
                 return True
             flow.update(
-                duration=duration,
+                expires_at=expires_at.isoformat(),
                 payment_snapshot={method: snapshot[method] for method in ready},
                 enabled_methods=ready.copy(),
             )
