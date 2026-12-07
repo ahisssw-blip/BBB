@@ -678,7 +678,7 @@ class BotIntegrationTests(unittest.TestCase):
 
     def test_offer_card_shows_offer_times_and_hides_visa_url_in_button(self):
         import json
-        from handlers.offers import _claim_card
+        from handlers.offers import _claim_card, _fmt_user_deadline
 
         future = (
             datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(minutes=30)
@@ -694,7 +694,8 @@ class BotIntegrationTests(unittest.TestCase):
             "payment_settings_json": json.dumps({"visa": {"price": "12.50"}}, ensure_ascii=False),
         }
         text, _ = _claim_card(claim, None)
-        self.assertIn("ينتهي العرض في <b>", text)
+        self.assertIn("ينتهي العرض بتاريخ <b>", text)
+        self.assertIn(_fmt_user_deadline(future), text)
         self.assertIn("باقي <b>", text)
         self.assertNotIn("من لحظة دخولك", text)
         self.assertNotIn("بدأ العرض لحسابك", text)
@@ -1028,7 +1029,7 @@ class BotIntegrationTests(unittest.TestCase):
         self.assertEqual(database.db_get_offer_claim(claim["id"], user_id)["view_message_id"], 7001)
 
     def test_submitted_offer_card_is_deleted_after_payment_notice(self):
-        from handlers.offers import _delete_offer_claim_card
+        from handlers.offers import _delete_offer_claim_card, _notify_user_payment_received
 
         user_id = 1294
         database.db_upsert_user(FakeUser(user_id))
@@ -1050,6 +1051,23 @@ class BotIntegrationTests(unittest.TestCase):
         saved_claim = database.db_get_offer_claim(claim["id"], user_id)
         self.assertIsNone(saved_claim["view_message_id"])
         self.assertIsNone(saved_claim["view_chat_id"])
+
+        asyncio.run(
+            _notify_user_payment_received(
+                SimpleNamespace(bot=bot), database.db_get_offer_payment(payment_id)
+            )
+        )
+        self.assertEqual(len(bot.sent), 1)
+        self.assertIn("تم استلام طلب اشتراكك", bot.sent[0][1]["text"])
+        self.assertIn("يرجى الانتظار قليلاً", bot.sent[0][1]["text"])
+
+    def test_user_deadline_uses_clear_date_and_ampm_format(self):
+        from handlers.offers import _fmt_user_deadline
+
+        self.assertEqual(
+            _fmt_user_deadline("2026-12-08T15:00:00+00:00"),
+            "2026/12/08 بتمام الساعة 06:00 PM",
+        )
 
     def test_offer_expiry_sweep_skips_submitted_review_requests(self):
         offer_id, token_hash = self._new_offer(capacity=2, duration=60)
