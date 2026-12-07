@@ -3,6 +3,7 @@ import datetime
 import hashlib
 import logging
 import os
+import secrets
 import sqlite3
 import tempfile
 import unittest
@@ -158,6 +159,91 @@ class BotIntegrationTests(unittest.TestCase):
         self.assertIsNone(full_claim)
         self.assertEqual(database.db_get_offer(offer_id)["claimed_count"], 2)
         self.assertEqual(second_offer["status"], "sold_out")
+
+    def test_additional_offer_link_token_and_original_link_both_work(self):
+        offer_id, original_hash = self._new_offer(capacity=3)
+        raw_token = secrets.token_urlsafe(24)
+        additional_hash = hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
+        self.assertTrue(database.db_store_offer_link(offer_id, additional_hash))
+
+        original_offer, original_claim, original_status = database.db_claim_offer(
+            original_hash, 1101
+        )
+        extra_offer, extra_claim, extra_status = database.db_claim_offer(additional_hash, 1102)
+
+        self.assertEqual((original_status, extra_status), ("claimed", "claimed"))
+        self.assertEqual(original_offer["id"], offer_id)
+        self.assertEqual(extra_offer["id"], offer_id)
+        self.assertNotEqual(original_claim["id"], extra_claim["id"])
+
+    def test_offer_can_be_stopped_restarted_and_reenabled_after_deadline_edit(self):
+        offer_id, _ = self._new_offer()
+        self.assertTrue(database.db_set_offer_status(offer_id, "closed"))
+        self.assertEqual(database.db_get_offer(offer_id)["status"], "closed")
+        self.assertTrue(database.db_set_offer_status(offer_id, "active"))
+        self.assertEqual(database.db_get_offer(offer_id)["status"], "active")
+
+        with database.db_lock:
+            database.get_db().execute("UPDATE offers SET status='expired' WHERE id=?", (offer_id,))
+            database.get_db().commit()
+        self.assertFalse(database.db_set_offer_status(offer_id, "active"))
+        new_deadline = datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(hours=3)
+        self.assertTrue(database.db_update_offer_expiry(offer_id, new_deadline))
+        self.assertEqual(database.db_get_offer(offer_id)["status"], "active")
+
+    def test_offer_deadline_update_syncs_open_claims_and_unsubmitted_payments(self):
+        offer_id, token_hash = self._new_offer(capacity=3, duration=120)
+        _, claim_waiting, _ = database.db_claim_offer(token_hash, 1101)
+        _, claim_pending, _ = database.db_claim_offer(token_hash, 1102)
+        old_expiry = claim_waiting["expires_at"]
+        waiting_payment_id, waiting_status = database.db_create_offer_payment(
+            offer_id, claim_waiting["id"], 1101, "usdt", "5"
+        )
+        pending_payment_id, pending_status = database.db_create_offer_payment(
+            offer_id, claim_pending["id"], 1102, "usdt", "5"
+        )
+        self.assertEqual(waiting_status, "ok")
+        self.assertEqual(pending_status, "ok")
+        with database.db_lock:
+            conn = database.get_db()
+            conn.execute(
+                "UPDATE offer_payments SET status='pending' WHERE id=?", (pending_payment_id,)
+            )
+            conn.commit()
+
+        deadline = datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(hours=4)
+        self.assertTrue(database.db_update_offer_expiry(offer_id, deadline))
+        new_expiry = datetime.datetime.fromisoformat(database.db_get_offer(offer_id)["expires_at"])
+        self.assertEqual(new_expiry, deadline.astimezone(datetime.timezone.utc))
+        self.assertEqual(
+            datetime.datetime.fromisoformat(
+                database.db_get_offer_claim(claim_waiting["id"], 1101)["expires_at"]
+            ),
+            new_expiry,
+        )
+        self.assertEqual(
+            datetime.datetime.fromisoformat(
+                database.db_get_offer_payment(waiting_payment_id)["expires_at"]
+            ),
+            new_expiry,
+        )
+        self.assertEqual(
+            database.db_get_offer_payment(pending_payment_id)["expires_at"], old_expiry
+        )
+
+    def test_offer_detail_shows_link_expiry_and_status_controls(self):
+        from handlers.offers import _offer_detail
+
+        offer_id, _ = self._new_offer()
+        _, keyboard = _offer_detail(offer_id)
+        callbacks = [button.callback_data for row in keyboard.inline_keyboard for button in row]
+        self.assertIn(f"offer_admin:link:{offer_id}", callbacks)
+        self.assertIn(f"offer_admin:expiry:{offer_id}", callbacks)
+        self.assertIn(f"offer_admin:close:{offer_id}", callbacks)
+        database.db_set_offer_status(offer_id, "closed")
+        _, keyboard = _offer_detail(offer_id)
+        callbacks = [button.callback_data for row in keyboard.inline_keyboard for button in row]
+        self.assertIn(f"offer_admin:activate:{offer_id}", callbacks)
 
     def test_referral_lifecycle_is_counted_on_channel_acceptance_and_revocable(self):
         settings = database.db_get_referral_settings()
