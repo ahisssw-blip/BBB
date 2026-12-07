@@ -3511,7 +3511,7 @@ def db_create_offer(
     token_hash: str,
     title: str,
     capacity: int,
-    duration_minutes: int,
+    expires_at: datetime.datetime | str,
     payment_settings: dict[str, dict[str, str]],
     created_by: int | None = None,
     description: str = "",
@@ -3520,19 +3520,34 @@ def db_create_offer(
         raise ValueError("Offer token and title are required")
     if not 1 <= int(capacity) <= 10000:
         raise ValueError("Offer capacity must be between 1 and 10000")
-    if not 1 <= int(duration_minutes) <= 10080:
-        raise ValueError("Offer duration must be between 1 and 10080 minutes")
+    if isinstance(expires_at, str):
+        try:
+            expires = datetime.datetime.fromisoformat(expires_at)
+        except ValueError as exc:
+            raise ValueError("Offer expiry must be a valid ISO date and time") from exc
+    elif isinstance(expires_at, datetime.datetime):
+        expires = expires_at
+    else:
+        raise ValueError("Offer expiry must be a datetime or ISO date and time")
+    if expires.tzinfo is None:
+        raise ValueError("Offer expiry must include a timezone")
+    now = datetime.datetime.now(datetime.timezone.utc)
+    expires = expires.astimezone(datetime.timezone.utc)
+    remaining_seconds = (expires - now).total_seconds()
+    if not 0 < remaining_seconds <= 10080 * 60:
+        raise ValueError("Offer expiry must be within the next 10080 minutes")
+    # Keep the legacy duration field populated, but new offers expire at this
+    # shared deadline rather than starting a separate timer for each user.
+    duration_minutes = max(1, int((remaining_seconds + 59) // 60))
     description = str(description or "").strip()
     if len(description) > 500:
         raise ValueError("Offer description must be at most 500 characters")
-    now = datetime.datetime.now(datetime.timezone.utc)
-    expires = now + datetime.timedelta(minutes=int(duration_minutes))
     with db_lock:
         conn = get_db()
         cursor = conn.execute(
             """INSERT INTO offers
                (token_hash,title,capacity,duration_minutes,payment_settings_json,created_at,expires_at,expiration_mode,status,created_by,description)
-               VALUES (?,?,?,?,?,?,?,'per_user','active',?,?)""",
+               VALUES (?,?,?,?,?,?,?,'global','active',?,?)""",
             (
                 token_hash,
                 title.strip()[:120],
@@ -3655,7 +3670,11 @@ def db_claim_offer(
                 conn.commit()
                 offer["status"] = "sold_out"
                 return offer, None, "sold_out"
-            claim_expires = now + datetime.timedelta(minutes=int(offer["duration_minutes"]))
+            claim_expires = (
+                now + datetime.timedelta(minutes=int(offer["duration_minutes"]))
+                if offer.get("expiration_mode") == "per_user"
+                else expires
+            )
             cursor = conn.execute(
                 "INSERT INTO offer_claims(offer_id,user_id,claimed_at,expires_at,status) VALUES (?,?,?,?, 'open')",
                 (offer["id"], int(user_id), now.isoformat(), claim_expires.isoformat()),
