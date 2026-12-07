@@ -37,6 +37,7 @@ from database import (
     db_list_offer_payments,
     db_list_offers,
     db_set_offer_claim_view,
+    db_clear_offer_claim_view,
     db_set_offer_payment_settings,
     db_set_offer_default,
     db_set_offer_payment_enabled,
@@ -849,9 +850,8 @@ async def offer_user_callback(
                 return True
             updated = db_get_offer_payment(payment_id)
             context.user_data.pop("offer_waiting_payment_id", None)
-            claim = db_get_offer_claim(int(payment["claim_id"]), user_id)
-            await _edit_user_claim_card(context, claim, updated, query)
             await _notify_admins_txid(context, updated)
+            await _delete_offer_claim_card(context, updated)
             await query.answer("تم إرسال إشعارك إلى الإدارة للمراجعة.")
             return True
     except (ValueError, IndexError):
@@ -954,8 +954,8 @@ async def offer_user_text_input(
         return True
     updated = db_get_offer_payment(int(payment["id"]))
     context.user_data.pop("offer_waiting_payment_id", None)
-    await _edit_payment_claim(context, updated, None)
     await _notify_admins_txid(context, updated)
+    await _delete_offer_claim_card(context, updated)
     return True
 
 
@@ -1050,8 +1050,8 @@ async def offer_user_receipt_input(update: Update, context: ContextTypes.DEFAULT
 
     updated = db_get_offer_payment(int(payment["id"]))
     context.user_data.pop("offer_waiting_payment_id", None)
-    await _edit_payment_claim(context, updated, None)
     await _notify_admins_txid(context, updated)
+    await _delete_offer_claim_card(context, updated)
     return True
 
 
@@ -1080,6 +1080,33 @@ async def _edit_payment_claim(context, payment: dict, override_text: str | None)
         )
     except (TelegramError, TypeError, ValueError):
         logger.warning("Could not update user's offer card claim=%s", claim["id"], exc_info=True)
+
+
+async def _delete_offer_claim_card(context, payment: dict) -> None:
+    """Delete the user's offer card after the payment notice was sent."""
+    claim = db_get_offer_claim(int(payment["claim_id"]), int(payment["user_id"]))
+    if not claim or not claim.get("view_message_id"):
+        return
+    chat_id = int(claim.get("view_chat_id") or payment["user_id"])
+    message_id = int(claim["view_message_id"])
+    try:
+        await context.bot.delete_message(chat_id=chat_id, message_id=message_id)
+    except BadRequest as exc:
+        if "message to delete not found" not in str(exc).lower():
+            logger.warning(
+                "Could not delete submitted offer card claim=%s (%s)",
+                claim["id"],
+                type(exc).__name__,
+            )
+            return
+    except TelegramError as exc:
+        logger.warning(
+            "Could not delete submitted offer card claim=%s (%s)",
+            claim["id"],
+            type(exc).__name__,
+        )
+        return
+    db_clear_offer_claim_view(int(claim["id"]), int(payment["user_id"]))
 
 
 async def _notify_admins_txid(context, payment: dict) -> None:
