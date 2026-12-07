@@ -409,7 +409,7 @@ def _claim_card(claim: dict, payment: dict | None) -> tuple[str, InlineKeyboardM
             f"سينتهي في تمام الساعة <b>{_fmt_time(expires)}</b>.\n"
         )
     else:
-        timer_text = f"ينتهي العرض بتاريخ <b>{_fmt_user_deadline(expires)}</b>.\n"
+        timer_text = f"ينتهي العرض بتاريخ:\n<b>{_fmt_user_deadline(expires)}</b>.\n"
     head = f"🎁 <b>{title}</b>\n{timer_text}باقي <b>{_remaining_label(expires)}</b>.\n\n"
     reviewed_or_approved = bool(payment and payment.get("status") in {"pending", "approved"})
     if not reviewed_or_approved and (
