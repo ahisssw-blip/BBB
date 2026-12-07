@@ -3889,6 +3889,18 @@ def db_set_offer_claim_view(claim_id: int, user_id: int, chat_id: int, message_i
         return cursor.rowcount == 1
 
 
+def db_clear_offer_claim_view(claim_id: int, user_id: int) -> bool:
+    """Clear the Telegram message reference after the offer card is deleted."""
+    with db_lock:
+        conn = get_db()
+        cursor = conn.execute(
+            "UPDATE offer_claims SET view_chat_id=NULL,view_message_id=NULL WHERE id=? AND user_id=?",
+            (int(claim_id), int(user_id)),
+        )
+        conn.commit()
+        return cursor.rowcount == 1
+
+
 def db_get_offer_payment_settings(method: str) -> dict[str, str]:
     if method not in OFFER_PAYMENT_METHODS:
         raise ValueError("Unknown offer payment method")
