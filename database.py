@@ -268,6 +268,13 @@ def init_db() -> None:
                 status TEXT NOT NULL DEFAULT 'active',
                 created_by INTEGER
             );
+            CREATE TABLE IF NOT EXISTS offer_links (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                offer_id INTEGER NOT NULL,
+                token_hash TEXT NOT NULL UNIQUE,
+                created_at TEXT NOT NULL,
+                FOREIGN KEY (offer_id) REFERENCES offers(id) ON DELETE CASCADE
+            );
             CREATE TABLE IF NOT EXISTS offer_claims (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 offer_id INTEGER NOT NULL,
@@ -3581,8 +3588,31 @@ def db_get_offer(offer_id: int) -> dict[str, Any] | None:
 
 def db_get_offer_by_token(token_hash: str) -> dict[str, Any] | None:
     with db_lock:
-        row = get_db().execute("SELECT * FROM offers WHERE token_hash=?", (token_hash,)).fetchone()
+        conn = get_db()
+        row = conn.execute("SELECT * FROM offers WHERE token_hash=?", (token_hash,)).fetchone()
+        if row is None:
+            row = conn.execute(
+                """SELECT o.* FROM offers o JOIN offer_links l ON l.offer_id=o.id
+                   WHERE l.token_hash=? ORDER BY l.id DESC LIMIT 1""",
+                (token_hash,),
+            ).fetchone()
         return dict(row) if row else None
+
+
+def db_store_offer_link(offer_id: int, token_hash: str) -> bool:
+    if not token_hash:
+        return False
+    now = datetime.datetime.now(datetime.timezone.utc).isoformat()
+    with db_lock:
+        conn = get_db()
+        if not conn.execute("SELECT 1 FROM offers WHERE id=?", (int(offer_id),)).fetchone():
+            return False
+        cursor = conn.execute(
+            "INSERT OR IGNORE INTO offer_links(offer_id,token_hash,created_at) VALUES (?,?,?)",
+            (int(offer_id), token_hash, now),
+        )
+        conn.commit()
+        return cursor.rowcount == 1
 
 
 def db_list_offers(limit: int = 6, offset: int = 0) -> list[sqlite3.Row]:
@@ -3607,14 +3637,77 @@ def db_count_offers() -> int:
 def db_set_offer_status(offer_id: int, status: str) -> bool:
     if status not in {"active", "closed"}:
         raise ValueError("Unsupported offer status")
+    now = datetime.datetime.now(datetime.timezone.utc).isoformat()
     with db_lock:
         conn = get_db()
-        cursor = conn.execute(
-            "UPDATE offers SET status=? WHERE id=? AND status IN ('active','sold_out')",
-            (status, int(offer_id)),
-        )
+        if status == "closed":
+            cursor = conn.execute(
+                "UPDATE offers SET status='closed' WHERE id=? AND status IN ('active','sold_out')",
+                (int(offer_id),),
+            )
+        else:
+            cursor = conn.execute(
+                """UPDATE offers SET status='active' WHERE id=? AND status='closed'
+                   AND (expiration_mode='per_user' OR expires_at>?)""",
+                (int(offer_id), now),
+            )
         conn.commit()
         return cursor.rowcount == 1
+
+
+def db_update_offer_expiry(offer_id: int, expires_at: datetime.datetime | str) -> bool:
+    if isinstance(expires_at, str):
+        try:
+            deadline = datetime.datetime.fromisoformat(expires_at)
+        except ValueError as exc:
+            raise ValueError("Offer expiry must be a valid ISO date and time") from exc
+    elif isinstance(expires_at, datetime.datetime):
+        deadline = expires_at
+    else:
+        raise ValueError("Offer expiry must be a datetime or ISO date and time")
+    if deadline.tzinfo is None:
+        raise ValueError("Offer expiry must include a timezone")
+    now = datetime.datetime.now(datetime.timezone.utc)
+    deadline = deadline.astimezone(datetime.timezone.utc)
+    remaining_seconds = (deadline - now).total_seconds()
+    if not 0 < remaining_seconds <= 10080 * 60:
+        raise ValueError("Offer expiry must be within the next 10080 minutes")
+    duration_minutes = max(1, int((remaining_seconds + 59) // 60))
+    deadline_text = deadline.isoformat()
+    now_text = now.isoformat()
+    with db_lock:
+        conn = get_db()
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            offer = conn.execute(
+                "SELECT status FROM offers WHERE id=?", (int(offer_id),)
+            ).fetchone()
+            if offer is None:
+                conn.rollback()
+                return False
+            reopened = "active" if offer["status"] == "expired" else offer["status"]
+            conn.execute(
+                """UPDATE offers SET expires_at=?,duration_minutes=?,expiration_mode='global',status=?
+                   WHERE id=?""",
+                (deadline_text, duration_minutes, reopened, int(offer_id)),
+            )
+            conn.execute(
+                """UPDATE offer_claims SET expires_at=?,
+                       status=CASE WHEN status='expired' THEN 'open' ELSE status END,
+                       expiration_notice_sent=0
+                   WHERE offer_id=? AND status<>'approved'""",
+                (deadline_text, int(offer_id)),
+            )
+            conn.execute(
+                """UPDATE offer_payments SET expires_at=?,updated_at=? WHERE offer_id=?
+                   AND status IN ('awaiting_txid','awaiting_admin_link','awaiting_external_payment','partial')""",
+                (deadline_text, now_text, int(offer_id)),
+            )
+            conn.commit()
+            return True
+        except Exception:
+            conn.rollback()
+            raise
 
 
 def db_claim_offer(
@@ -3627,6 +3720,12 @@ def db_claim_offer(
         try:
             conn.execute("BEGIN IMMEDIATE")
             row = conn.execute("SELECT * FROM offers WHERE token_hash=?", (token_hash,)).fetchone()
+            if row is None:
+                row = conn.execute(
+                    """SELECT o.* FROM offers o JOIN offer_links l ON l.offer_id=o.id
+                       WHERE l.token_hash=? ORDER BY l.id DESC LIMIT 1""",
+                    (token_hash,),
+                ).fetchone()
             if row is None:
                 conn.commit()
                 return None, None, "missing"
