@@ -29,6 +29,7 @@ from database import (
     db_decide_offer_payment,
     db_get_latest_offer_payment,
     db_get_offer,
+    db_get_current_offer_link,
     db_get_offer_claim,
     db_get_offer_payment,
     db_get_offer_payment_settings,
@@ -41,7 +42,7 @@ from database import (
     db_set_offer_payment_enabled,
     db_set_offer_public_visa_url,
     db_set_offer_status,
-    db_store_offer_link,
+    db_get_or_create_offer_link,
     db_update_offer_expiry,
     db_submit_offer_payment_txid,
     db_submit_offer_payment_receipt,
@@ -1420,7 +1421,7 @@ def _offer_list(page: int) -> tuple[str, InlineKeyboardMarkup]:
     return "\n\n".join(lines), InlineKeyboardMarkup(rows)
 
 
-def _offer_detail(offer_id: int) -> tuple[str, InlineKeyboardMarkup]:
+def _offer_detail(offer_id: int, link_url: str | None = None) -> tuple[str, InlineKeyboardMarkup]:
     offer = db_get_offer(offer_id)
     if not offer:
         return "العرض غير موجود.", InlineKeyboardMarkup(
@@ -1448,25 +1449,44 @@ def _offer_detail(offer_id: int) -> tuple[str, InlineKeyboardMarkup]:
         if offer.get("expiration_mode") == "per_user"
         else f"ينتهي للجميع: {_fmt_date(offer['expires_at'])}\n"
     )
+    link_details = (
+        f"الرابط الثابت لهذا العرض:\n<code>{html.escape(link_url)}</code>\n"
+        if link_url
+        else "لا يوجد رابط ثابت حاليًا؛ اضغط «الرابط الثابت» لإنشائه مرة واحدة.\n"
+    )
     text = (
         f"🎁 <b>العرض #{offer['id']}</b>\n\nالعنوان: {html.escape(offer['title'])}\n"
         f"تفاصيل الاشتراك: {html.escape(str(offer.get('description') or 'لم تُضف تفاصيل.'))}\n"
         f"الحالة: <b>{status}</b>\nالحجوزات: <b>{offer['claimed_count']}/{offer['capacity']}</b>\n"
         f"طرق الدفع الفعالة: {html.escape(active_method_labels)}\n"
         f"{timer_details}تاريخ الإنشاء: {_fmt_date(offer['created_at'])}\n"
-        f"يمكن إصدار رابط للعرض من هذه البطاقة في أي وقت؛ الروابط تبقى مرتبطة به وتعمل عند تشغيله.\n"
-        f"إيقاف العرض يمنع الحجوزات الجديدة ولا يلغي تلقائياً طلبات الدفع القائمة.\n"
+        f"{link_details}"
+        "تغيير الرابط يغيّر الرابط المعروض، وتبقى الروابط التي سبق توزيعها صالحة.\n"
+        "إيقاف العرض يمنع الحجوزات الجديدة ولا يلغي تلقائياً طلبات الدفع القائمة.\n"
         f"طلبات الدفع المسجلة: {db_count_offer_payments(offer_id)} (قيد المراجعة: {db_count_offer_payments(offer_id, 'pending')})"
     )
     rows = [
         [InlineKeyboardButton("🧾 سجل الدفعات", callback_data=f"offer_admin:logs:{offer_id}:0")],
-        [InlineKeyboardButton("🔗 إصدار رابط العرض", callback_data=f"offer_admin:link:{offer_id}")],
+    ]
+    if link_url:
+        rows.append([InlineKeyboardButton("فتح الرابط الثابت", url=link_url)])
+    rows.append(
+        [InlineKeyboardButton("🔗 الرابط الثابت", callback_data=f"offer_admin:link:{offer_id}")]
+    )
+    rows.append(
+        [
+            InlineKeyboardButton(
+                "🔄 تغيير الرابط", callback_data=f"offer_admin:change_link:{offer_id}"
+            )
+        ]
+    )
+    rows.append(
         [
             InlineKeyboardButton(
                 "🕓 تعديل وقت الانتهاء", callback_data=f"offer_admin:expiry:{offer_id}"
             )
-        ],
-    ]
+        ]
+    )
     if offer["status"] in {"active", "sold_out"} and (
         offer.get("expiration_mode") == "per_user" or not campaign_expired
     ):
@@ -1485,6 +1505,28 @@ def _offer_detail(offer_id: int) -> tuple[str, InlineKeyboardMarkup]:
         )
     rows.append([InlineKeyboardButton("🔙 رجوع", callback_data="offer_admin:list:0")])
     return text, InlineKeyboardMarkup(rows)
+
+
+async def _offer_detail_for_admin(
+    context, offer_id: int, force_new_link: bool = False
+) -> tuple[str, InlineKeyboardMarkup]:
+    offer = db_get_offer(offer_id)
+    if not offer:
+        return _offer_detail(offer_id)
+    bot = await context.bot.get_me()
+    if not bot.username:
+        return _offer_detail(offer_id)
+    saved_link = None if force_new_link else db_get_current_offer_link(offer_id)
+    if saved_link is None:
+        token = secrets.token_urlsafe(24)
+        token_hash = hashlib.sha256(token.encode("utf-8")).hexdigest()
+        saved_link = db_get_or_create_offer_link(
+            offer_id, token_hash, token, force_new=force_new_link
+        )
+    if not saved_link:
+        return _offer_detail(offer_id)
+    link_url = f"https://t.me/{bot.username}?start=offer_{saved_link['token_value']}"
+    return _offer_detail(offer_id, link_url)
 
 
 def _payment_log(offer_id: int, page: int) -> tuple[str, InlineKeyboardMarkup]:
@@ -1636,6 +1678,7 @@ async def _finish_offer_creation(context, admin_id: int, flow: dict) -> None:
         snapshot,
         admin_id,
         description=flow.get("description", ""),
+        link_token=token,
     )
     bot = await context.bot.get_me()
     if not bot.username:
@@ -1671,7 +1714,8 @@ async def _finish_offer_creation(context, admin_id: int, flow: dict) -> None:
         f"✅ تم إنشاء العرض #{offer_id}\n\nالعنوان: {html.escape(flow['title'])}"
         f"\nالحصة: {flow['capacity']} مستخدم\nينتهي للجميع: {_fmt_date(expires)}"
         f"\nوسائل الدفع: {', '.join(METHOD_LABELS[m] for m in ready)}"
-        f"{description_line}\n\nالرابط (احتفظ به الآن؛ يظهر كاملاً مرة واحدة فقط):\n<code>{html.escape(link)}</code>",
+        f"{description_line}\n\nالرابط الثابت لهذا العرض:\n<code>{html.escape(link)}</code>\n"
+        "يمكن تغييره لاحقاً من بطاقة العرض، وسيبقى الرابط الحالي نفسه عند فتح البطاقة مرة أخرى.",
         keyboard,
         ParseMode.HTML,
     )
@@ -1823,7 +1867,7 @@ async def offer_admin_callback(
             flow = context.user_data.get("offer_admin_flow")
             if flow and flow.get("kind") == "offer_expiry":
                 context.user_data.pop("offer_admin_flow", None)
-            text, keyboard = _offer_detail(int(parts[2]))
+            text, keyboard = await _offer_detail_for_admin(context, int(parts[2]))
             await _safe_edit_callback_text(
                 context,
                 query,
@@ -1838,36 +1882,23 @@ async def offer_admin_callback(
                 context, query, text, reply_markup=keyboard, parse_mode=ParseMode.HTML
             )
         elif action == "link" and len(parts) == 3:
-            offer_id = int(parts[2])
-            offer = db_get_offer(offer_id)
-            if not offer:
-                await query.answer("العرض غير موجود.", show_alert=True)
-                return True
-            bot = await context.bot.get_me()
-            if not bot.username:
-                await query.answer("اسم مستخدم البوت غير مضبوط.", show_alert=True)
-                return True
-            token = secrets.token_urlsafe(24)
-            token_hash = hashlib.sha256(token.encode("utf-8")).hexdigest()
-            if not db_store_offer_link(offer_id, token_hash):
-                await query.answer("تعذر إصدار الرابط؛ حاول مجدداً.", show_alert=True)
-                return True
-            link = f"https://t.me/{bot.username}?start=offer_{token}"
+            text, keyboard = await _offer_detail_for_admin(context, int(parts[2]))
             await _safe_edit_callback_text(
                 context,
                 query,
-                f"🔗 رابط صالح للعرض #{offer_id}:\n<code>{html.escape(link)}</code>\n\n"
-                "احفظه أو أرسله للمستخدمين. إصدار رابط جديد لا يعطّل الروابط السابقة.",
-                reply_markup=InlineKeyboardMarkup(
-                    [
-                        [InlineKeyboardButton("فتح الرابط", url=link)],
-                        [
-                            InlineKeyboardButton(
-                                "رجوع إلى العرض", callback_data=f"offer_admin:detail:{offer_id}"
-                            )
-                        ],
-                    ]
-                ),
+                text,
+                reply_markup=keyboard,
+                parse_mode=ParseMode.HTML,
+                disable_web_page_preview=True,
+            )
+        elif action == "change_link" and len(parts) == 3:
+            offer_id = int(parts[2])
+            text, keyboard = await _offer_detail_for_admin(context, offer_id, force_new_link=True)
+            await _safe_edit_callback_text(
+                context,
+                query,
+                "✅ تم تغيير الرابط الثابت. الروابط السابقة تظل صالحة.\n\n" + text,
+                reply_markup=keyboard,
                 parse_mode=ParseMode.HTML,
                 disable_web_page_preview=True,
             )
@@ -1907,7 +1938,7 @@ async def offer_admin_callback(
                     "تعذر تنفيذ الإجراء. قد يكون موعد العرض منتهياً، أو أن حالته لا تسمح به.",
                     show_alert=True,
                 )
-            text, keyboard = _offer_detail(offer_id)
+            text, keyboard = await _offer_detail_for_admin(context, offer_id)
             await _safe_edit_callback_text(
                 context, query, text, reply_markup=keyboard, parse_mode=ParseMode.HTML
             )
@@ -2112,7 +2143,7 @@ async def offer_admin_text_input(update: Update, context: ContextTypes.DEFAULT_T
             )
             return True
         context.user_data.pop("offer_admin_flow", None)
-        card, keyboard = _offer_detail(offer_id)
+        card, keyboard = await _offer_detail_for_admin(context, offer_id)
         await _replace_admin_current_card(
             context,
             update.effective_user.id,
