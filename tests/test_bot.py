@@ -791,6 +791,13 @@ class BotIntegrationTests(unittest.TestCase):
             if button.callback_data == f"offer:details:{claim['id']}"
         )
         self.assertEqual(detail_button.text, "📄 تفاصيل الاشتراك")
+        self.assertTrue(
+            any(
+                button.callback_data == f"offer:refresh:{claim['id']}"
+                for row in keyboard.inline_keyboard
+                for button in row
+            )
+        )
 
         payment_id, status = database.db_create_offer_payment(
             offer_id, claim["id"], 1291, "usdt", "5"
@@ -817,9 +824,49 @@ class BotIntegrationTests(unittest.TestCase):
         asyncio.run(offer_user_callback(update, context, back_query.data))
         self.assertIn("قيد المراجعة اليدوية", back_query.edits[0][0])
         self.assertEqual(context.user_data.get("offer_waiting_payment_id"), None)
-        self.assertEqual(
-            back_query.edits[0][1]["reply_markup"].inline_keyboard[-1][0].callback_data,
-            f"offer:details:{claim['id']}",
+        self.assertIsNone(back_query.edits[0][1]["reply_markup"])
+
+    def test_payment_card_hides_subscription_details_button(self):
+        from handlers.offers import _claim_card
+
+        offer_id, token_hash = self._new_offer(capacity=1)
+        _, claim, _ = database.db_claim_offer(token_hash, 1297)
+        payment_id, _ = database.db_create_offer_payment(
+            offer_id, claim["id"], 1297, "usdt", "5"
+        )
+        payment = database.db_get_offer_payment(payment_id)
+        _, keyboard = _claim_card(claim, payment)
+
+        callbacks = [
+            button.callback_data
+            for row in keyboard.inline_keyboard
+            for button in row
+            if button.callback_data
+        ]
+        self.assertNotIn(f"offer:details:{claim['id']}", callbacks)
+
+    def test_offer_refresh_callback_rebuilds_current_offer_card(self):
+        from handlers.offers import offer_user_callback
+
+        user_id = 1298
+        _, token_hash = self._new_offer(capacity=1)
+        _, claim, _ = database.db_claim_offer(token_hash, user_id)
+        context = SimpleNamespace(user_data={}, bot=FakeBot())
+        query = FakeQuery(f"offer:refresh:{claim['id']}")
+        update = SimpleNamespace(callback_query=query, effective_user=FakeUser(user_id))
+
+        handled = asyncio.run(offer_user_callback(update, context, query.data))
+
+        self.assertTrue(handled)
+        self.assertEqual(query.answers, [(('✅ تم تحديث العرض.',), {})])
+        self.assertTrue(query.edits)
+        refreshed_keyboard = query.edits[0][1]["reply_markup"]
+        self.assertTrue(
+            any(
+                button.callback_data == f"offer:refresh:{claim['id']}"
+                for row in refreshed_keyboard.inline_keyboard
+                for button in row
+            )
         )
 
     def test_captionless_offer_media_callback_sends_text_card_and_removes_old_buttons(self):
@@ -887,6 +934,42 @@ class BotIntegrationTests(unittest.TestCase):
             .fetchone()
         )
         self.assertEqual(row["is_blocked"], 1)
+
+    def test_subscribed_users_cannot_open_offer_deeplink(self):
+        from handlers.offers import start_offer_from_deeplink
+
+        for user_id, status in ((1294, "active"), (1295, "pending")):
+            raw_token = hashlib.sha256(f"subscribed-{user_id}".encode()).hexdigest()
+            token_hash = hashlib.sha256(raw_token.encode()).hexdigest()
+            database.db_create_offer(
+                token_hash,
+                f"عرض {status}",
+                1,
+                self._offer_deadline(60),
+                {"usdt": {"price": "5", "wallet_trc20": "T-wallet"}},
+                777,
+            )
+            user = FakeUser(user_id)
+            database.db_upsert_user(user)
+            database.db_set_subscription_permanent(user_id, 777)
+            if status == "pending":
+                with database.db_lock:
+                    database.get_db().execute(
+                        "UPDATE users SET sub_status='pending' WHERE user_id=?", (user_id,)
+                    )
+                    database.get_db().execute(
+                        "UPDATE subscriptions SET status='pending' WHERE user_id=?", (user_id,)
+                    )
+                    database.get_db().commit()
+            bot = FakeBot()
+            update = SimpleNamespace(effective_user=user, effective_message=FakeMessage("/start"))
+            context = SimpleNamespace(user_data={}, bot=bot)
+
+            handled = asyncio.run(start_offer_from_deeplink(update, context, f"offer_{raw_token}"))
+
+            self.assertTrue(handled)
+            self.assertIn("مشترك سابقًا", bot.sent[0][1]["text"])
+            self.assertIn("غير المشتركين", bot.sent[0][1]["text"])
 
     def test_offer_description_column_migrates_existing_offer_rows(self):
         offer_id, _ = self._new_offer(capacity=2)
@@ -1718,7 +1801,7 @@ class BotIntegrationTests(unittest.TestCase):
         self.assertEqual(context.user_data["admin_action"], "payment_partial_amounts")
         amount_update = SimpleNamespace(
             effective_user=FakeUser(777),
-            message=FakeMessage("10;5;USD;دفعة أولى"),
+            message=FakeMessage("10-5-USD-دفعة أولى"),
         )
         asyncio.run(main.handle_text(amount_update, context))
         self.assertEqual(database.db_get_subscription_status(user.id)["status"], "pending")
