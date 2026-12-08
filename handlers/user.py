@@ -289,12 +289,18 @@ async def show_subscription_status(update: Update, context: ContextTypes.DEFAULT
                 duration = f"متبقي {remaining_days} يومًا"
             except (TypeError, ValueError):
                 expiry, duration = "غير محدد", "غير محدد"
+        status_label = "مشترك VIP — دفعة جزئية" if partial_payment else "مشترك VIP"
+        next_step = (
+            "الاشتراك مفعّل، لكن يُرجى التواصل مع الإدارة لإكمال المبلغ المتبقي."
+            if partial_payment
+            else "لا يلزم إجراء الآن؛ يمكنك العودة عند الحاجة."
+        )
         text = (
             "📋 <b>حالة اشتراكك</b>\n\n"
-            "الحالة: ✅ <b>مشترك VIP</b>\n"
+            f"الحالة: ✅ <b>{status_label}</b>\n"
             f"المدة: {duration}\n"
             f"تاريخ الانتهاء: {expiry}\n\n"
-            "➡️ <b>الخطوة التالية:</b> لا يلزم إجراء الآن؛ يمكنك العودة عند الحاجة."
+            f"➡️ <b>الخطوة التالية:</b> {next_step}"
         )
     elif state == "expired":
         text = (
@@ -311,19 +317,21 @@ async def show_subscription_status(update: Update, context: ContextTypes.DEFAULT
             "📋 <b>حالة اشتراكك</b>\n\nالحالة: ⏳ <b>قيد المعالجة</b>\n"
             "➡️ <b>الخطوة التالية:</b> انتظر مراجعة الإدارة وإكمال الدفع."
         )
-        if partial_payment:
-            currency = str(payment.get("currency") or "USD")
-            text += (
-                "\n\n<b>تفاصيل الدفعة</b>\n"
-                f"دفعت: <b>{escape(str(payment.get('paid_amount') or '0'))} {escape(currency)}</b>\n"
-                f"المبلغ المتبقي: <b>{escape(str(payment.get('remaining_amount')))} {escape(currency)}</b>\n"
-                "لإتمام الاشتراك تواصل مع إدارة البوت."
-            )
     else:
         text = (
             "📋 <b>حالة اشتراكك</b>\n\nالحالة: ❌ <b>غير مشترك</b>\n"
             "➡️ <b>الخطوة التالية:</b> اختر طريقة الاشتراك المناسبة أو تواصل مع الإدارة."
         )
+    if partial_payment:
+        currency = escape(str(payment.get("currency") or "USD"))
+        text += (
+            "\n\n<b>تفاصيل الدفعة الجزئية</b>\n"
+            f"دفعت: <b>{escape(str(payment.get('paid_amount') or '0'))} {currency}</b>\n"
+            f"المبلغ المتبقي: <b>{escape(str(payment.get('remaining_amount')))} {currency}</b>"
+        )
+        payment_note = str(payment.get("note") or "").strip()
+        if payment_note:
+            text += f"\n📝 <b>ملاحظة:</b> {escape(payment_note)}"
     pending_payment = (payment.get("enabled") or state == "pending") and not partial_payment
     keyboard_rows = []
     if pending_payment:
