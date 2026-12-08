@@ -629,9 +629,10 @@ async def _publish(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
                 sent = sent_group[0]
                 if markup:
                     try:
-                        await context.bot.edit_message_reply_markup(
+                        await context.bot.edit_message_caption(
                             chat_id=chat_id,
                             message_id=sent.message_id,
+                            caption=(draft["text"] or media[0]["caption"] or "\u2063"),
                             reply_markup=markup,
                         )
                     except TelegramError:
@@ -692,11 +693,20 @@ async def handle_post_reaction(update: Update, context: ContextTypes.DEFAULT_TYP
         counts = db_set_post_reaction(query.message.chat.id, query.message.message_id, update.effective_user.id, key)
         await query.answer("تم تسجيل تفاعلك.")
         buttons = json.loads(record["buttons_json"] or "[]")
-        await context.bot.edit_message_reply_markup(
-            chat_id=query.message.chat.id,
-            message_id=query.message.message_id,
-            reply_markup=_keyboard_from_data(buttons, counts, configured),
-        )
+        markup = _keyboard_from_data(buttons, counts, configured)
+        if record["kind"] == "album":
+            await context.bot.edit_message_caption(
+                chat_id=query.message.chat.id,
+                message_id=query.message.message_id,
+                caption=(record["text"] or record["caption"] or "\u2063"),
+                reply_markup=markup,
+            )
+        else:
+            await context.bot.edit_message_reply_markup(
+                chat_id=query.message.chat.id,
+                message_id=query.message.message_id,
+                reply_markup=markup,
+            )
     except Exception:
         logger.exception("Could not process post reaction")
         await query.answer("تعذر تسجيل التفاعل.", show_alert=True)
