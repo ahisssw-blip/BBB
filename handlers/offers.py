@@ -1261,18 +1261,18 @@ async def _notify_user_offer_decision(
 ) -> None:
     title = html.escape(str(payment.get("offer_title") or "العرض"))
     if approved and acceptance_type == "partial":
-        text = f"⏳ تم قبول دفعتك جزئيًا لعرض <b>{title}</b>، واشتراكك الآن قيد المعالجة حتى إكمال الدفع."
+        text = f"⏳ تم قبول دفعتك جزئيًا لعرض:\n <b>{title}</b>، واشتراكك الآن قيد المعالجة حتى إكمال الدفع."
         keyboard = InlineKeyboardMarkup(
             [[InlineKeyboardButton("⏳ قيد المعالجة", callback_data="subscription_pending")]]
         )
     elif approved:
-        text = f"✅ تمت الموافقة على دفعتك لعرض <b>{title}</b> وتم تفعيل اشتراكك بنجاح.\n\nاضغط الزر لفتح قائمة القنوات الخاصة."
+        text = f"✅ تمت الموافقة على دفعتك لعرض:\n <b>{title}</b> وتم تفعيل اشتراكك بنجاح.\n\nاضغط الزر لفتح قائمة القنوات الخاصة."
         keyboard = InlineKeyboardMarkup(
             [[InlineKeyboardButton("🔒 القنوات الخاصة", callback_data="private_channels")]]
         )
     else:
         reason = html.escape(str(payment.get("reject_reason") or "لم يتم تأكيد عملية الدفع."))
-        text = f"❌ لم تتم الموافقة على دفعتك لعرض <b>{title}</b>.\nالسبب: {reason}"
+        text = f"❌ لم تتم الموافقة على دفعتك لعرض:\n <b>{title}</b>.\nالسبب: {reason}"
         keyboard = None
     try:
         sent = await context.bot.send_message(
