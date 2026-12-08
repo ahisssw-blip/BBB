@@ -4731,6 +4731,23 @@ def _subscription_now() -> datetime.datetime:
     return datetime.datetime.now(datetime.timezone.utc)
 
 
+def _refresh_expired_subscriptions_locked(conn: sqlite3.Connection, now: str) -> None:
+    conn.execute(
+        """UPDATE subscriptions SET status='expired',updated_at=?
+           WHERE status='active' AND is_permanent=0 AND expires_at<=?""",
+        (now, now),
+    )
+    conn.execute(
+        """UPDATE users SET sub_status='expired'
+           WHERE lower(sub_status)='active' AND user_id IN (
+               SELECT s.user_id FROM subscriptions s
+               WHERE s.status='expired' AND s.id=(
+                   SELECT MAX(s2.id) FROM subscriptions s2 WHERE s2.user_id=s.user_id
+               )
+           )"""
+    )
+
+
 def _subscription_row_locked(conn: sqlite3.Connection, user_id: int) -> sqlite3.Row | None:
     now = _subscription_now().isoformat()
     row = conn.execute(
@@ -4846,6 +4863,72 @@ def db_count_subscriptions(status: str = "active", query: str = "") -> int:
                 (status, status, term, pattern, pattern, pattern, pattern),
             ).fetchone()[0]
         )
+
+
+def db_search_bot_users(query: str = "", limit: int = 10, offset: int = 0) -> list[sqlite3.Row]:
+    """Search every recorded bot user and return the latest known subscription state."""
+    term = str(query or "").strip()[:100]
+    pattern = f"%{term}%"
+    now = _subscription_now().isoformat()
+    with db_lock:
+        conn = get_db()
+        _refresh_expired_subscriptions_locked(conn, now)
+        rows = conn.execute(
+            """SELECT u.user_id,u.username,u.first_name,u.last_name,u.last_seen,u.join_date,
+                      CASE WHEN s.id IS NOT NULL
+                           THEN lower(trim(COALESCE(s.status,'none')))
+                           WHEN lower(trim(COALESCE(u.sub_status,''))) IN
+                                ('active','pending','expired','revoked','cancelled')
+                           THEN lower(trim(u.sub_status))
+                           ELSE 'none' END AS status,
+                      COALESCE(s.expires_at,'') AS expires_at,
+                      CASE WHEN s.id IS NOT NULL THEN COALESCE(s.is_permanent,0)
+                           WHEN lower(trim(COALESCE(u.sub_status,'')))='active' THEN 1
+                           ELSE 0 END AS is_permanent
+               FROM users u
+               LEFT JOIN subscriptions s ON s.id=(
+                   SELECT MAX(s2.id) FROM subscriptions s2 WHERE s2.user_id=u.user_id
+               )
+               WHERE (?='' OR CAST(u.user_id AS TEXT) LIKE ?
+                  OR COALESCE(u.username,'') LIKE ? COLLATE NOCASE
+                  OR COALESCE(u.first_name,'') LIKE ? COLLATE NOCASE
+                  OR COALESCE(u.last_name,'') LIKE ? COLLATE NOCASE)
+               ORDER BY COALESCE(u.last_seen,u.join_date,'') DESC,u.user_id DESC
+               LIMIT ? OFFSET ?""",
+            (
+                term,
+                pattern,
+                pattern,
+                pattern,
+                pattern,
+                max(1, min(int(limit), 50)),
+                max(0, int(offset)),
+            ),
+        ).fetchall()
+        conn.commit()
+        return rows
+
+
+def db_count_bot_users(query: str = "") -> int:
+    """Count all recorded bot users matching a search string."""
+    term = str(query or "").strip()[:100]
+    pattern = f"%{term}%"
+    now = _subscription_now().isoformat()
+    with db_lock:
+        conn = get_db()
+        _refresh_expired_subscriptions_locked(conn, now)
+        count = int(
+            conn.execute(
+                """SELECT COUNT(*) FROM users u
+                   WHERE (?='' OR CAST(u.user_id AS TEXT) LIKE ?
+                      OR COALESCE(u.username,'') LIKE ? COLLATE NOCASE
+                      OR COALESCE(u.first_name,'') LIKE ? COLLATE NOCASE
+                      OR COALESCE(u.last_name,'') LIKE ? COLLATE NOCASE)""",
+                (term, pattern, pattern, pattern, pattern),
+            ).fetchone()[0]
+        )
+        conn.commit()
+        return count
 
 
 def db_get_subscription_detail(user_id: int) -> dict[str, Any]:
