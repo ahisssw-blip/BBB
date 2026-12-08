@@ -40,6 +40,8 @@ from database import (
     db_set_variable_payment_details,
     db_list_subscriptions,
     db_count_subscriptions,
+    db_search_bot_users,
+    db_count_bot_users,
     db_get_subscription_detail,
     db_grant_subscription_silently,
     db_extend_subscription,
@@ -925,36 +927,63 @@ SUBSCRIPTION_STATUS_LABELS = {
     "all": "📋 الكل",
 }
 
+SUBSCRIPTION_SEARCH_STATUS_LABELS = {
+    "active": "✅ مشترك",
+    "pending": "⏳ غير مشترك — الطلب قيد المعالجة",
+    "expired": "⏰ غير مشترك — الاشتراك منتهٍ",
+    "revoked": "❌ غير مشترك — الاشتراك مسحوب",
+    "cancelled": "🚫 غير مشترك — الاشتراك ملغى",
+    "none": "⚪ غير مشترك",
+}
+
 
 def subscriptions_view(page: int = 0, status: str = "active", query: str = ""):
     page_size = 8
     if status not in SUBSCRIPTION_STATUS_LABELS:
         status = "active"
-    total = db_count_subscriptions(status, query)
+    user_search = bool(str(query or "").strip()) and status == "all"
+    total = db_count_bot_users(query) if user_search else db_count_subscriptions(status, query)
     total_pages = max(1, (total + page_size - 1) // page_size)
     page = max(0, min(int(page), total_pages - 1))
     rows = []
     cards = []
-    for item in db_list_subscriptions(status, query, page_size, page * page_size):
+    items = (
+        db_search_bot_users(query, page_size, page * page_size)
+        if user_search
+        else db_list_subscriptions(status, query, page_size, page * page_size)
+    )
+    for item in items:
         user_id = int(item["user_id"])
         name = " ".join(x for x in (item["first_name"], item["last_name"]) if x) or "بدون اسم"
         username = f"@{item['username']}" if item["username"] else "بدون يوزرنيم"
         expiry = "دائم" if item["is_permanent"] else str(item["expires_at"] or "غير محدد")[:10]
+        state = (
+            SUBSCRIPTION_SEARCH_STATUS_LABELS.get(str(item["status"] or "none"), "⚪ غير مشترك")
+            if user_search
+            else f"الحالة: {escape(str(item['status']))}"
+        )
         cards.append(
             f"👤 <b>{escape(name)}</b> — {escape(username)}\n"
-            f"ID: <code>{user_id}</code> | الحالة: {escape(str(item['status']))}\n"
+            f"ID: <code>{user_id}</code> | {state}\n"
             f"الانتهاء: <b>{escape(expiry)}</b>"
         )
-        rows.append(
-            [
-                InlineKeyboardButton(
-                    f"📄 تفاصيل {user_id}", callback_data=f"adm_sub:detail:{user_id}"
-                )
-            ]
+        detail_button = InlineKeyboardButton(
+            f"📄 تفاصيل {user_id}", callback_data=f"adm_sub:detail:{user_id}"
         )
+        if user_search:
+            rows.append(
+                [
+                    detail_button,
+                    InlineKeyboardButton(
+                        "🤫 تفعيل بصمت", callback_data=f"adm_sub:quiet_activation:{user_id}"
+                    ),
+                ]
+            )
+        else:
+            rows.append([detail_button])
     text = (
-        f"👥 <b>إدارة الاشتراكات</b>\n\n"
-        f"{SUBSCRIPTION_STATUS_LABELS[status]}: <b>{total}</b>\n"
+        f"👥 <b>{'بحث في مستخدمي البوت' if user_search else 'إدارة الاشتراكات'}</b>\n\n"
+        f"{'نتائج البحث' if user_search else SUBSCRIPTION_STATUS_LABELS[status]}: <b>{total}</b>\n"
         f"الصفحة {page + 1} من {total_pages}\n\n"
         + ("\n\n──────────────\n\n".join(cards) if cards else "لا توجد نتائج.")
     )
@@ -1770,7 +1799,7 @@ async def handle_admin_callback(update: Update, context: ContextTypes.DEFAULT_TY
             context.user_data.pop("subscription_search", None)
             context.user_data["admin_action"] = {"kind": "subscription", "action": "search"}
             await query.edit_message_text(
-                "أرسل ID المستخدم أو @username أو الاسم للبحث في الاشتراكات.",
+                "أرسل ID المستخدم أو @username أو الاسم للبحث في جميع مستخدمي البوت، سواء كانوا مشتركين أم لا.",
                 reply_markup=InlineKeyboardMarkup(
                     [[InlineKeyboardButton("إلغاء", callback_data="adm_sub:list:active:0")]]
                 ),
