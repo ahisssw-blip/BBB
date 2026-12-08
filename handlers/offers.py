@@ -808,12 +808,8 @@ async def offer_user_callback(
             if not claim:
                 await query.answer("العرض غير متاح.", show_alert=True)
                 return True
-            payment = db_get_latest_offer_payment(claim_id)
-            if payment and payment.get("status") == "awaiting_txid":
-                context.user_data["offer_waiting_payment_id"] = int(payment["id"])
-            else:
-                context.user_data.pop("offer_waiting_payment_id", None)
-            await _edit_user_claim_card(context, claim, payment, query)
+            context.user_data.pop("offer_waiting_payment_id", None)
+            await _edit_user_claim_card(context, claim, None, query)
             await query.answer()
             return True
         if parts[1] == "refresh" and len(parts) == 3:
