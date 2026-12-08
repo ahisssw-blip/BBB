@@ -1830,10 +1830,14 @@ class BotIntegrationTests(unittest.TestCase):
         )
         asyncio.run(main.handle_callback(user_update, SimpleNamespace(user_data={}, bot=bot)))
         self.assertIn("قيد المعالجة", user_update.callback_query.edits[0][0])
-        pending_button = user_update.callback_query.edits[0][1]["reply_markup"].inline_keyboard[0][
-            0
+        self.assertIn("دفعت: <b>10 USD</b>", user_update.callback_query.edits[0][0])
+        self.assertIn("المبلغ المتبقي: <b>5 USD</b>", user_update.callback_query.edits[0][0])
+        status_callbacks = [
+            button.callback_data
+            for row in user_update.callback_query.edits[0][1]["reply_markup"].inline_keyboard
+            for button in row
         ]
-        self.assertEqual(pending_button.callback_data, "subscription_pending")
+        self.assertNotIn("subscription_pending", status_callbacks)
         user_update.callback_query = FakeQuery("subscription_pending")
         asyncio.run(main.handle_callback(user_update, SimpleNamespace(user_data={}, bot=bot)))
         self.assertIn("قيد المعالجة", user_update.callback_query.edits[0][0])
