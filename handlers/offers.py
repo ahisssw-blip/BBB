@@ -29,6 +29,7 @@ from database import (
     db_decide_offer_payment,
     db_get_latest_offer_payment,
     db_get_offer,
+    db_get_offer_by_token,
     db_get_current_offer_link,
     db_get_offer_claim,
     db_get_offer_payment,
@@ -52,6 +53,7 @@ from database import (
     db_retry_offer_expiration_notice,
     db_mark_user_blocked,
     db_attach_offer_visa_url,
+    db_get_subscription_status,
 )
 
 # لا يُفعّل تلقائيًا: تحديد العروض الحساسة أو حد مالي سياسة يقررها المالك.
@@ -682,6 +684,16 @@ async def start_offer_from_deeplink(
         await _send_offer_message(context, user.id, "رابط العرض غير صالح.", blocked_user_id=user.id)
         return True
     token_hash = hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
+    if db_get_offer_by_token(token_hash):
+        subscription = db_get_subscription_status(user.id)
+        if str(subscription.get("status", "")).lower() in {"active", "pending"}:
+            await _send_offer_message(
+                context,
+                user.id,
+                "أنت مشترك سابقًا في البوت، وهذا العرض مخصص للمستخدمين غير المشتركين فقط.",
+                blocked_user_id=user.id,
+            )
+            return True
     offer, claim, result = db_claim_offer(token_hash, user.id)
     if result == "missing":
         await _send_offer_message(
@@ -2106,7 +2118,7 @@ async def offer_admin_callback(
                 await _safe_edit_callback_text(
                     context,
                     query,
-                    f"أدخل بيانات القبول الجزئي لطلب العرض #{payment_id} بالصيغة:\nالمبلغ المدفوع;المبلغ المتبقي;العملة;ملاحظة اختيارية\n\nمثال: 10;5;USD;دفعة أولى",
+                    f"أدخل بيانات القبول الجزئي لطلب العرض #{payment_id} بالصيغة:\nالمبلغ المدفوع-المبلغ المتبقي-العملة-ملاحظة اختيارية\n\nمثال: 10-5-USD-دفعة أولى",
                     reply_markup=InlineKeyboardMarkup(
                         [
                             [
@@ -2516,7 +2528,8 @@ async def offer_admin_text_input(update: Update, context: ContextTypes.DEFAULT_T
         )
         return True
     if kind == "offer_partial_acceptance":
-        values = [part.strip() for part in text.split(";", 3)]
+        separator = "-" if "-" in text else ";"
+        values = [part.strip() for part in text.split(separator, 3)]
         if (
             len(values) < 3
             or not values[0]
@@ -2527,7 +2540,7 @@ async def offer_admin_text_input(update: Update, context: ContextTypes.DEFAULT_T
             await _edit_admin_prompt(
                 context,
                 flow,
-                "الصيغة غير صحيحة. استخدم: المبلغ المدفوع;المبلغ المتبقي;العملة;ملاحظة اختيارية",
+                "الصيغة غير صحيحة. استخدم: المبلغ المدفوع-المبلغ المتبقي-العملة-ملاحظة اختيارية",
             )
             return True
         note = values[3] if len(values) == 4 else ""
@@ -2561,6 +2574,24 @@ async def offer_admin_text_input(update: Update, context: ContextTypes.DEFAULT_T
         context.user_data.pop("offer_admin_flow", None)
         payment = db_get_offer_payment(payment_id)
         await _notify_user_offer_decision(context, payment, True, acceptance_type="partial")
+        username = (
+            "@" + str(payment.get("username"))
+            if payment and payment.get("username")
+            else str((payment or {}).get("first_name") or (payment or {}).get("user_id") or "غير معروف")
+        )
+        await context.bot.send_message(
+            chat_id=update.effective_user.id,
+            text=(
+                "⏳ <b>تم قبول دفعة الاشتراك الجزئية</b>\n\n"
+                f"المستخدم: <b>{html.escape(username)}</b> "
+                f"(<code>{html.escape(str((payment or {}).get('user_id', '')))}</code>)\n"
+                f"المبلغ المدفوع: <b>{html.escape(str((payment or {}).get('paid_amount') or values[0]))}</b> "
+                f"{html.escape(str((payment or {}).get('currency') or values[2]))}\n"
+                f"المبلغ المتبقي: <b>{html.escape(str((payment or {}).get('remaining_amount') or values[1]))}</b> "
+                f"{html.escape(str((payment or {}).get('currency') or values[2]))}"
+            ),
+            parse_mode=ParseMode.HTML,
+        )
         card, keyboard = _payment_admin_card(payment)
         await _replace_admin_current_card(
             context,
