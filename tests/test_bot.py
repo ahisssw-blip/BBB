@@ -2007,6 +2007,19 @@ class BotIntegrationTests(unittest.TestCase):
         self.assertEqual(partial_status["payment_status"]["currency"], "USD")
         self.assertEqual(bot.sent, [])
 
+        user_update = SimpleNamespace(
+            effective_user=partial_user,
+            callback_query=FakeQuery("subscription_status"),
+        )
+        asyncio.run(
+            main.handle_callback(user_update, SimpleNamespace(user_data={}, bot=bot))
+        )
+        status_text = user_update.callback_query.edits[0][0]
+        self.assertIn("مشترك VIP — دفعة جزئية", status_text)
+        self.assertIn("دفعت: <b>25 USD</b>", status_text)
+        self.assertIn("المبلغ المتبقي: <b>25 USD</b>", status_text)
+        self.assertIn("إكمال المبلغ المتبقي", status_text)
+
     def test_14_support_and_start_callbacks_remain_functional(self):
         context = SimpleNamespace(user_data={}, bot=FakeBot())
         update = SimpleNamespace(effective_user=FakeUser(1401))
