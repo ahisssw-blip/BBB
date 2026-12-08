@@ -60,6 +60,12 @@ SENSITIVE_OFFER_CONFIRMATION_ENABLED = False
 
 logger = logging.getLogger(__name__)
 
+OFFER_PAYMENT_RECEIVED_TEXT = (
+    "تم استلام طلب اشتراكك ✅\n\n"
+    "تم إرسال بيانات الدفع إلى الإدارة، يرجى الانتظار قليلاً حتى يتم التحقق "
+    "من عملية الدفع وإرسال النتيجة إليك."
+)
+
 
 def _is_missing_message_text_error(error) -> bool:
     return "there is no text in the message to edit" in str(error).lower()
@@ -690,6 +696,15 @@ async def start_offer_from_deeplink(
         )
         return True
     payment = db_get_latest_offer_payment(int(claim["id"]))
+    if payment and payment.get("status") == "pending":
+        context.user_data.pop("offer_waiting_payment_id", None)
+        await _send_offer_message(
+            context,
+            user.id,
+            OFFER_PAYMENT_RECEIVED_TEXT,
+            blocked_user_id=user.id,
+        )
+        return True
     if payment and payment.get("status") == "awaiting_txid":
         context.user_data["offer_waiting_payment_id"] = int(payment["id"])
     else:
@@ -783,6 +798,7 @@ async def offer_user_callback(
             if payment and payment.get("status") == "pending":
                 await query.answer("طلب الدفع قيد المراجعة بالفعل.", show_alert=True)
                 return True
+            context.user_data.pop("offer_waiting_payment_id", None)
             if _is_expired(
                 claim.get("claim_expires_at") or claim.get("offer_expires_at")
             ) or claim.get("offer_status") in {"closed", "expired"}:
@@ -1132,11 +1148,7 @@ async def _notify_user_payment_received(context, payment: dict) -> None:
     try:
         await context.bot.send_message(
             chat_id=int(payment["user_id"]),
-            text=(
-                "تم استلام طلب اشتراكك ✅\n\n"
-                "تم إرسال بيانات الدفع إلى الإدارة، يرجى الانتظار قليلاً حتى يتم التحقق "
-                "من عملية الدفع وإرسال النتيجة إليك."
-            ),
+            text=OFFER_PAYMENT_RECEIVED_TEXT,
         )
     except Forbidden:
         db_mark_user_blocked(int(payment["user_id"]))
