@@ -694,7 +694,7 @@ class BotIntegrationTests(unittest.TestCase):
             "payment_settings_json": json.dumps({"visa": {"price": "12.50"}}, ensure_ascii=False),
         }
         text, _ = _claim_card(claim, None)
-        self.assertIn("ينتهي العرض بتاريخ <b>", text)
+        self.assertIn("● ينتهي العرض بتاريخ:\n<b>", text)
         self.assertIn(_fmt_user_deadline(future), text)
         self.assertIn("باقي <b>", text)
         self.assertNotIn("من لحظة دخولك", text)
@@ -1060,6 +1060,56 @@ class BotIntegrationTests(unittest.TestCase):
         self.assertEqual(len(bot.sent), 1)
         self.assertIn("تم استلام طلب اشتراكك", bot.sent[0][1]["text"])
         self.assertIn("يرجى الانتظار قليلاً", bot.sent[0][1]["text"])
+
+    def test_changing_offer_payment_method_clears_txid_waiting_state(self):
+        from handlers.offers import offer_user_callback
+
+        user_id = 1295
+        offer_id, token_hash = self._new_offer(capacity=1)
+        _, claim, _ = database.db_claim_offer(token_hash, user_id)
+        payment_id, _ = database.db_create_offer_payment(
+            offer_id, claim["id"], user_id, "usdt", "5"
+        )
+        context = SimpleNamespace(
+            user_data={"offer_waiting_payment_id": payment_id}, bot=FakeBot()
+        )
+        query = FakeQuery(f"offer:methods:{claim['id']}")
+        update = SimpleNamespace(callback_query=query, effective_user=FakeUser(user_id))
+
+        handled = asyncio.run(offer_user_callback(update, context, query.data))
+
+        self.assertTrue(handled)
+        self.assertNotIn("offer_waiting_payment_id", context.user_data)
+
+    def test_reopening_offer_after_payment_shows_only_received_confirmation(self):
+        from handlers.offers import OFFER_PAYMENT_RECEIVED_TEXT, start_offer_from_deeplink
+
+        user_id = 1296
+        offer_id, _ = self._new_offer(capacity=1)
+        raw_token = "reopen-after-payment"
+        token_hash = hashlib.sha256(raw_token.encode()).hexdigest()
+        with database.db_lock:
+            database.get_db().execute(
+                "UPDATE offers SET token_hash=? WHERE id=?", (token_hash, offer_id)
+            )
+            database.get_db().commit()
+        _, claim, _ = database.db_claim_offer(token_hash, user_id)
+        payment_id, _ = database.db_create_offer_payment(
+            offer_id, claim["id"], user_id, "usdt", "5"
+        )
+        self.assertTrue(database.db_submit_offer_payment_txid(payment_id, user_id, "reopen-txid")[0])
+        bot = FakeBot()
+        context = SimpleNamespace(user_data={"offer_waiting_payment_id": payment_id}, bot=bot)
+        message = FakeMessage("/start")
+        message.chat = SimpleNamespace(type="private", id=user_id)
+        update = SimpleNamespace(effective_user=FakeUser(user_id), effective_message=message)
+
+        handled = asyncio.run(start_offer_from_deeplink(update, context, f"offer_{raw_token}"))
+
+        self.assertTrue(handled)
+        self.assertEqual(len(bot.sent), 1)
+        self.assertEqual(bot.sent[0][1]["text"], OFFER_PAYMENT_RECEIVED_TEXT)
+        self.assertNotIn("offer_waiting_payment_id", context.user_data)
 
     def test_user_deadline_uses_clear_date_and_ampm_format(self):
         from handlers.offers import _fmt_user_deadline
