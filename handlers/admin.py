@@ -673,6 +673,7 @@ def _admin_home_view(user_id: int):
     )
     rows = [
         [InlineKeyboardButton("🧭 مركز العمليات", callback_data="adm_operations")],
+        [InlineKeyboardButton("📝 إنشاء منشور", callback_data="pub:new")],
         [InlineKeyboardButton("📊 نظرة عامة", callback_data="adm_section:overview")],
         [InlineKeyboardButton("👥 المستخدمون والدعم", callback_data="adm_section:users")],
         [InlineKeyboardButton("💳 المدفوعات", callback_data="adm_section:payments")],
