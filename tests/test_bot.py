@@ -160,6 +160,104 @@ class BotIntegrationTests(unittest.TestCase):
         self.assertEqual(database.db_get_offer(offer_id)["claimed_count"], 2)
         self.assertEqual(second_offer["status"], "sold_out")
 
+    def test_bulk_offer_delete_cascades_and_recomputes_display_numbers(self):
+        older_id, _ = self._new_offer()
+        deleted_id, deleted_token = self._new_offer()
+        newer_id, _ = self._new_offer()
+        _, claim, claim_status = database.db_claim_offer(deleted_token, 2201)
+        self.assertEqual(claim_status, "claimed")
+        payment_id, payment_status = database.db_create_offer_payment(
+            deleted_id, claim["id"], 2201, "usdt", "5"
+        )
+        self.assertIsNotNone(payment_id)
+        self.assertEqual(payment_status, "ok")
+        now = datetime.datetime.now(datetime.timezone.utc).isoformat()
+        with database.db_lock:
+            database.get_db().execute(
+                """INSERT INTO payment_transactions
+                   (normalized_txid,raw_txid,pay_method,amount,currency,source_type,source_id,
+                    user_id,status,created_at,updated_at)
+                   VALUES (?,?,?,?,?,'offer_payment',?,?,'approved',?,?)""",
+                (
+                    "delete-test-tx",
+                    "delete-test-tx",
+                    "usdt",
+                    "5",
+                    "USD",
+                    payment_id,
+                    2201,
+                    now,
+                    now,
+                ),
+            )
+            database.get_db().commit()
+
+        self.assertEqual(database.db_get_offer(older_id)["display_number"], 1)
+        self.assertEqual(database.db_get_offer(deleted_id)["display_number"], 2)
+        self.assertEqual(database.db_get_offer(newer_id)["display_number"], 3)
+        self.assertEqual(database.db_delete_offers([deleted_id, deleted_id, -10], 777), 1)
+        self.assertIsNone(database.db_get_offer(deleted_id))
+        self.assertEqual(database.db_count_offers(), 2)
+        self.assertEqual(database.db_get_offer(older_id)["display_number"], 1)
+        self.assertEqual(database.db_get_offer(newer_id)["display_number"], 2)
+        with database.db_lock:
+            conn = database.get_db()
+            self.assertEqual(
+                conn.execute(
+                    "SELECT COUNT(*) FROM offer_claims WHERE offer_id=?", (deleted_id,)
+                ).fetchone()[0],
+                0,
+            )
+            self.assertEqual(
+                conn.execute(
+                    "SELECT COUNT(*) FROM offer_payments WHERE offer_id=?", (deleted_id,)
+                ).fetchone()[0],
+                0,
+            )
+            self.assertEqual(
+                conn.execute(
+                    "SELECT COUNT(*) FROM payment_transactions WHERE source_type='offer_payment' AND source_id=?",
+                    (payment_id,),
+                ).fetchone()[0],
+                0,
+            )
+
+    def test_offer_delete_admin_flow_selects_reviews_and_confirms(self):
+        from handlers.offers import offer_admin_callback
+
+        _, _ = self._new_offer()
+        deleted_id, _ = self._new_offer()
+        context = SimpleNamespace(user_data={}, bot=FakeBot())
+
+        async def invoke(data):
+            query = FakeQuery(data)
+            update = SimpleNamespace(effective_user=FakeUser(777), callback_query=query)
+            await offer_admin_callback(update, context, data)
+            return query
+
+        list_query = asyncio.run(invoke("offer_admin:delete_list:0"))
+        first_offer_button = next(
+            button
+            for row in list_query.edits[0][1]["reply_markup"].inline_keyboard
+            for button in row
+            if button.callback_data.startswith("offer_admin:delete_toggle:")
+        )
+        asyncio.run(invoke(first_offer_button.callback_data))
+        self.assertEqual(context.user_data["offer_delete_selection"], [deleted_id])
+
+        review_query = asyncio.run(invoke("offer_admin:delete_review:0"))
+        self.assertIn("تأكيد الحذف النهائي", review_query.edits[0][0])
+        confirm_button = next(
+            button
+            for row in review_query.edits[0][1]["reply_markup"].inline_keyboard
+            for button in row
+            if button.callback_data == "offer_admin:delete_confirm"
+        )
+        confirm_query = asyncio.run(invoke(confirm_button.callback_data))
+        self.assertIn("تم حذف 1", confirm_query.edits[0][0])
+        self.assertIsNone(database.db_get_offer(deleted_id))
+        self.assertNotIn("offer_delete_selection", context.user_data)
+
     def test_additional_offer_link_token_and_original_link_both_work(self):
         offer_id, original_hash = self._new_offer(capacity=3)
         raw_token = secrets.token_urlsafe(24)
@@ -490,7 +588,7 @@ class BotIntegrationTests(unittest.TestCase):
         query = FakeQuery("ref:explain")
         update = SimpleNamespace(callback_query=query, effective_user=FakeUser(user_id))
         asyncio.run(handle_referral_callback(update, SimpleNamespace()))
-        self.assertIn("فترة تحقق مدتها 48 ساعة", query.edits[0][0])
+        self.assertIn("تبدأ فترة التحقق", query.edits[0][0])
         self.assertEqual(before, database.db_count_user_referrals(user_id))
         _, markup = referral_view(user_id)
         copy_texts = [
@@ -1874,6 +1972,40 @@ class BotIntegrationTests(unittest.TestCase):
         self.assertNotIn("payment_partial_acceptance", context.user_data)
         self.assertNotIn("admin_action", context.user_data)
         self.assertEqual(database.db_get_payment_status(payment_id, user.id), "pending")
+
+    def test_subscription_can_be_granted_silently_as_full_or_partial(self):
+        full_user = FakeUser(1310, "Quiet_Full")
+        partial_user = FakeUser(1311, "Quiet_Partial")
+        database.db_upsert_user(full_user)
+        database.db_upsert_user(partial_user)
+        bot = FakeBot()
+        context = SimpleNamespace(user_data={}, bot=bot)
+
+        full_update = SimpleNamespace(
+            effective_user=FakeUser(777),
+            callback_query=FakeQuery(f"adm_sub:quiet_full:{full_user.id}"),
+        )
+        asyncio.run(main.handle_callback(full_update, context))
+        self.assertEqual(database.db_get_subscription_status(full_user.id)["status"], "active")
+        self.assertIn("دون إرسال إشعار", full_update.callback_query.edits[0][0])
+        self.assertEqual(bot.sent, [])
+
+        partial_update = SimpleNamespace(
+            effective_user=FakeUser(777),
+            callback_query=FakeQuery(f"adm_sub:quiet_partial:{partial_user.id}"),
+        )
+        asyncio.run(main.handle_callback(partial_update, context))
+        self.assertEqual(context.user_data["admin_action"]["action"], "quiet_partial")
+        amount_update = SimpleNamespace(
+            effective_user=FakeUser(777), message=FakeMessage("25-25-USD")
+        )
+        asyncio.run(main.handle_text(amount_update, context))
+        partial_status = database.db_get_subscription_detail(partial_user.id)
+        self.assertEqual(partial_status["status"], "active")
+        self.assertEqual(partial_status["payment_status"]["paid_amount"], "25")
+        self.assertEqual(partial_status["payment_status"]["remaining_amount"], "25")
+        self.assertEqual(partial_status["payment_status"]["currency"], "USD")
+        self.assertEqual(bot.sent, [])
 
     def test_14_support_and_start_callbacks_remain_functional(self):
         context = SimpleNamespace(user_data={}, bot=FakeBot())
