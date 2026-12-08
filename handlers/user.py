@@ -326,8 +326,8 @@ async def show_subscription_status(update: Update, context: ContextTypes.DEFAULT
         currency = escape(str(payment.get("currency") or "USD"))
         text += (
             "\n\n<b>تفاصيل الدفعة الجزئية</b>\n"
-            f"دفعت: <b>{escape(str(payment.get('paid_amount') or '0'))} {currency}</b>\n"
-            f"المبلغ المتبقي: <b>{escape(str(payment.get('remaining_amount')))} {currency}</b>"
+            f"ـ● دفعت: <b>{escape(str(payment.get('paid_amount') or '0'))} {currency}</b>\n"
+            f"ـ● المبلغ المتبقي: <b>{escape(str(payment.get('remaining_amount')))} {currency}</b>"
         )
         payment_note = str(payment.get("note") or "").strip()
         if payment_note:
