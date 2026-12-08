@@ -41,6 +41,7 @@ from database import (
     db_list_subscriptions,
     db_count_subscriptions,
     db_get_subscription_detail,
+    db_grant_subscription_silently,
     db_extend_subscription,
     db_set_subscription_permanent,
     db_revoke_subscription,
@@ -1022,6 +1023,11 @@ def subscription_detail_view(user_id: int):
             ),
             InlineKeyboardButton("📝 ملاحظة", callback_data=f"adm_sub:note:{user_id}"),
         ],
+        [
+            InlineKeyboardButton(
+                "🤫 تفعيل بصمت", callback_data=f"adm_sub:quiet_activation:{user_id}"
+            )
+        ],
     ]
     if state == "active":
         rows.append(
@@ -1043,6 +1049,17 @@ def subscription_detail_view(user_id: int):
         [InlineKeyboardButton("🔙 قائمة الاشتراكات", callback_data="adm_sub:list:active:0")]
     )
     return text, InlineKeyboardMarkup(rows)
+
+
+def _parse_subscription_payment_input(text: str) -> tuple[str, str, str, str]:
+    """Parse payment balances, preferring the current hyphen-separated format."""
+    separator = "-" if "-" in text else "؛" if "؛" in text else ";"
+    parts = [part.strip() for part in text.split(separator, 3)]
+    if len(parts) < 2 or not parts[0] or not parts[1]:
+        raise ValueError("format")
+    currency = parts[2] if len(parts) > 2 and parts[2] else "USD"
+    note = parts[3] if len(parts) > 3 else ""
+    return parts[0], parts[1], currency, note
 
 
 async def _safe_edit_subscription_message(query, text, reply_markup=None):
@@ -1097,16 +1114,27 @@ async def handle_subscription_admin_input(
             context.user_data.pop("admin_action", None)
             view_text, keyboard = subscription_detail_view(target_id)
         elif action["action"] == "balance":
-            parts = [part.strip() for part in text.split(";", 3)]
-            if len(parts) < 2 or not parts[1]:
-                raise ValueError("format")
+            paid_amount, remaining_amount, currency, note = _parse_subscription_payment_input(text)
             db_set_subscription_payment_status(
                 target_id,
                 actor_id,
-                parts[0],
-                parts[1],
-                parts[2] if len(parts) > 2 and parts[2] else "USD",
-                parts[3] if len(parts) > 3 else "",
+                paid_amount,
+                remaining_amount,
+                currency,
+                note,
+            )
+            context.user_data.pop("admin_action", None)
+            view_text, keyboard = subscription_detail_view(target_id)
+        elif action["action"] == "quiet_partial":
+            paid_amount, remaining_amount, currency, note = _parse_subscription_payment_input(text)
+            db_grant_subscription_silently(
+                target_id,
+                actor_id,
+                30,
+                paid_amount,
+                remaining_amount,
+                currency,
+                note,
             )
             context.user_data.pop("admin_action", None)
             view_text, keyboard = subscription_detail_view(target_id)
@@ -1758,6 +1786,58 @@ async def handle_admin_callback(update: Update, context: ContextTypes.DEFAULT_TY
             text, keyboard = subscription_detail_view(int(parts[2]))
             await _safe_edit_subscription_message(query, text, keyboard)
             return
+        if action == "quiet_activation" and len(parts) == 3:
+            user_id = int(parts[2])
+            await _safe_edit_subscription_message(
+                query,
+                "🤫 <b>تفعيل الاشتراك دون إشعار للمستخدم</b>\n\nاختر طريقة التفعيل. في الحالتين لن يرسل البوت رسالة للمستخدم.",
+                InlineKeyboardMarkup(
+                    [
+                        [
+                            InlineKeyboardButton(
+                                "✅ كامل — شهر بصمت", callback_data=f"adm_sub:quiet_full:{user_id}"
+                            )
+                        ],
+                        [
+                            InlineKeyboardButton(
+                                "💰 جزئي — شهر بصمت",
+                                callback_data=f"adm_sub:quiet_partial:{user_id}",
+                            )
+                        ],
+                        [
+                            InlineKeyboardButton(
+                                "🔙 رجوع", callback_data=f"adm_sub:detail:{user_id}"
+                            )
+                        ],
+                    ]
+                ),
+            )
+            return
+        if action == "quiet_full" and len(parts) == 3:
+            user_id = int(parts[2])
+            db_grant_subscription_silently(user_id, actor_id, 30)
+            text, keyboard = subscription_detail_view(user_id)
+            _reset_subscription_navigation(context)
+            await _safe_edit_subscription_message(
+                query,
+                "✅ تم تفعيل الاشتراك الكامل لمدة شهر دون إرسال إشعار للمستخدم.\n\n" + text,
+                keyboard,
+            )
+            return
+        if action == "quiet_partial" and len(parts) == 3:
+            user_id = int(parts[2])
+            context.user_data["admin_action"] = {
+                "kind": "subscription",
+                "action": "quiet_partial",
+                "user_id": user_id,
+            }
+            await query.edit_message_text(
+                "أرسل بيانات الدفعة الجزئية بالصيغة:\nالمبلغ المدفوع-المبلغ المتبقي-العملة-ملاحظة اختيارية\nمثال: 25-25-USD-دفعة أولى\n\nسيُفعّل الاشتراك لشهر ويُسجل الرصيد دون إرسال إشعار للمستخدم.",
+                reply_markup=InlineKeyboardMarkup(
+                    [[InlineKeyboardButton("إلغاء", callback_data=f"adm_sub:detail:{user_id}")]]
+                ),
+            )
+            return
         if action == "extend" and len(parts) == 4:
             try:
                 db_extend_subscription(int(parts[2]), actor_id, int(parts[3]))
@@ -1866,7 +1946,7 @@ async def handle_admin_callback(update: Update, context: ContextTypes.DEFAULT_TY
                 "user_id": int(parts[2]),
             }
             await query.edit_message_text(
-                "أرسل بالصيغة:\nالمبلغ المدفوع;المبلغ المتبقي;العملة;ملاحظة اختيارية\nمثال: 10;5;USD;دفعة أولى",
+                "أرسل بالصيغة:\nالمبلغ المدفوع-المبلغ المتبقي-العملة-ملاحظة اختيارية\nمثال: 25-25-USD-دفعة أولى",
                 reply_markup=InlineKeyboardMarkup(
                     [[InlineKeyboardButton("إلغاء", callback_data=f"adm_sub:detail:{parts[2]}")]]
                 ),
