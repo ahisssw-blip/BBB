@@ -1236,7 +1236,7 @@ async def _notify_user_offer_decision(
         )
     else:
         reason = html.escape(str(payment.get("reject_reason") or "لم يتم تأكيد عملية الدفع."))
-        text = f"❌ لم تتم الموافقة على دفعتك لعرض <b>{title}</b>.\nالسبب: {reason}"
+        text = f"❌ لم تتم الموافقة على دفعتك لعرض:\n <b>{title}</b>.\n\nالسبب: {reason}"
         keyboard = None
     try:
         sent = await context.bot.send_message(
