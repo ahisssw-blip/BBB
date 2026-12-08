@@ -3600,6 +3600,9 @@ def db_get_offer(offer_id: int) -> dict[str, Any] | None:
             get_db()
             .execute(
                 """SELECT o.*,
+                      (SELECT COUNT(*) FROM offers AS older
+                       WHERE older.created_at < o.created_at
+                          OR (older.created_at = o.created_at AND older.id <= o.id)) AS display_number,
                       (SELECT COUNT(*) FROM offer_claims c WHERE c.offer_id=o.id) AS claimed_count
                FROM offers o WHERE o.id=?""",
                 (int(offer_id),),
@@ -3692,6 +3695,9 @@ def db_list_offers(limit: int = 6, offset: int = 0) -> list[sqlite3.Row]:
             get_db()
             .execute(
                 """SELECT o.*,
+                      (SELECT COUNT(*) FROM offers AS older
+                       WHERE older.created_at < o.created_at
+                          OR (older.created_at = o.created_at AND older.id <= o.id)) AS display_number,
                       (SELECT COUNT(*) FROM offer_claims c WHERE c.offer_id=o.id) AS claimed_count
                FROM offers o ORDER BY o.created_at DESC,o.id DESC LIMIT ? OFFSET ?""",
                 (max(1, int(limit)), max(0, int(offset))),
@@ -3703,6 +3709,79 @@ def db_list_offers(limit: int = 6, offset: int = 0) -> list[sqlite3.Row]:
 def db_count_offers() -> int:
     with db_lock:
         return int(get_db().execute("SELECT COUNT(*) FROM offers").fetchone()[0])
+
+
+def db_delete_offers(offer_ids: list[int], actor_id: int) -> int:
+    """Permanently delete selected offers and their dependent records atomically.
+
+    Internal offer IDs remain stable for surviving records; the admin-facing
+    display numbers are calculated from creation order and close up automatically.
+    """
+    selected = sorted({int(offer_id) for offer_id in offer_ids if int(offer_id) > 0})
+    if not selected:
+        return 0
+
+    chunk_size = 400
+    with db_lock:
+        conn = get_db()
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            existing: list[int] = []
+            for start in range(0, len(selected), chunk_size):
+                chunk = selected[start : start + chunk_size]
+                placeholders = ",".join("?" for _ in chunk)
+                existing.extend(
+                    int(row[0])
+                    for row in conn.execute(
+                        f"SELECT id FROM offers WHERE id IN ({placeholders})", chunk
+                    ).fetchall()
+                )
+            if not existing:
+                conn.rollback()
+                return 0
+
+            payment_ids: list[int] = []
+            for start in range(0, len(existing), chunk_size):
+                chunk = existing[start : start + chunk_size]
+                placeholders = ",".join("?" for _ in chunk)
+                payment_ids.extend(
+                    int(row[0])
+                    for row in conn.execute(
+                        f"SELECT id FROM offer_payments WHERE offer_id IN ({placeholders})",
+                        chunk,
+                    ).fetchall()
+                )
+            for start in range(0, len(payment_ids), chunk_size):
+                chunk = payment_ids[start : start + chunk_size]
+                placeholders = ",".join("?" for _ in chunk)
+                conn.execute(
+                    f"DELETE FROM payment_transactions WHERE source_type='offer_payment' "
+                    f"AND source_id IN ({placeholders})",
+                    chunk,
+                )
+            deleted = 0
+            for start in range(0, len(existing), chunk_size):
+                chunk = existing[start : start + chunk_size]
+                placeholders = ",".join("?" for _ in chunk)
+                cursor = conn.execute(f"DELETE FROM offers WHERE id IN ({placeholders})", chunk)
+                deleted += cursor.rowcount
+            db_record_admin_audit_locked(
+                conn,
+                int(actor_id),
+                "offers_deleted",
+                "offer",
+                ",".join(str(offer_id) for offer_id in existing),
+                {
+                    "offer_ids_sample": existing[:100],
+                    "count": deleted,
+                    "additional_ids": max(0, len(existing) - 100),
+                },
+            )
+            conn.commit()
+            return deleted
+        except Exception:
+            conn.rollback()
+            raise
 
 
 def db_set_offer_status(offer_id: int, status: str) -> bool:
@@ -4786,6 +4865,126 @@ def db_get_subscription_detail(user_id: int) -> dict[str, Any]:
         result["payment_status"] = dict(balance) if balance else None
         conn.commit()
         return result
+
+
+def db_grant_subscription_silently(
+    user_id: int,
+    actor_id: int,
+    days: int = 30,
+    paid_amount: str | None = None,
+    remaining_amount: str | None = None,
+    currency: str = "USD",
+    payment_note: str = "",
+) -> dict[str, Any]:
+    """Grant subscription access without contacting the user, optionally recording a partial payment."""
+    if not 1 <= int(days) <= 3650:
+        raise ValueError("Subscription duration must be between 1 and 3650 days")
+    partial_payment = paid_amount is not None or remaining_amount is not None
+    paid_value = str(paid_amount or "").strip()
+    remaining_value = str(remaining_amount or "").strip()
+    currency_value = str(currency or "USD").strip() or "USD"
+    payment_note = str(payment_note or "")
+    if partial_payment and (
+        not paid_value
+        or not remaining_value
+        or len(paid_value) > 40
+        or len(remaining_value) > 40
+        or len(currency_value) > 12
+        or len(payment_note) > 1000
+    ):
+        raise ValueError("Invalid partial payment details")
+
+    now = _subscription_now()
+    timestamp = now.isoformat()
+    with db_lock:
+        conn = get_db()
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            row = _subscription_row_locked(conn, int(user_id))
+            permanent = bool(row and int(row["is_permanent"]))
+            expires_at = None
+            if not permanent:
+                start = now
+                if row and row["status"] == "active" and row["expires_at"]:
+                    try:
+                        start = max(now, datetime.datetime.fromisoformat(row["expires_at"]))
+                    except ValueError:
+                        start = now
+                expires_at = (start + datetime.timedelta(days=int(days))).isoformat()
+
+            if row:
+                conn.execute(
+                    """UPDATE subscriptions SET status='active',starts_at=COALESCE(starts_at,?),
+                       expires_at=?,is_permanent=?,updated_by=?,updated_at=? WHERE id=?""",
+                    (
+                        timestamp,
+                        expires_at,
+                        int(permanent),
+                        int(actor_id),
+                        timestamp,
+                        int(row["id"]),
+                    ),
+                )
+            else:
+                conn.execute(
+                    """INSERT INTO subscriptions
+                       (user_id,plan,status,starts_at,expires_at,is_permanent,source,
+                        created_by,updated_by,created_at,updated_at)
+                       VALUES (?,'VIP','active',?,?,0,'admin',?,?,?,?)""",
+                    (
+                        int(user_id),
+                        timestamp,
+                        expires_at,
+                        int(actor_id),
+                        int(actor_id),
+                        timestamp,
+                        timestamp,
+                    ),
+                )
+            conn.execute(
+                "UPDATE users SET sub_status='active',sub_type='VIP' WHERE user_id=?",
+                (int(user_id),),
+            )
+            if partial_payment:
+                enabled = int(remaining_value not in {"0", "0.0", "0.00"})
+                conn.execute(
+                    """INSERT INTO subscription_payment_status
+                       (user_id,paid_amount,remaining_amount,currency,note,enabled,updated_by,updated_at)
+                       VALUES (?,?,?,?,?,?,?,?)
+                       ON CONFLICT(user_id) DO UPDATE SET paid_amount=excluded.paid_amount,
+                       remaining_amount=excluded.remaining_amount,currency=excluded.currency,
+                       note=excluded.note,enabled=excluded.enabled,updated_by=excluded.updated_by,
+                       updated_at=excluded.updated_at""",
+                    (
+                        int(user_id),
+                        paid_value,
+                        remaining_value,
+                        currency_value,
+                        payment_note[:1000],
+                        enabled,
+                        int(actor_id),
+                        timestamp,
+                    ),
+                )
+            db_record_admin_audit_locked(
+                conn,
+                int(actor_id),
+                "subscription_granted_silently",
+                "user",
+                user_id,
+                {
+                    "days": int(days),
+                    "permanent": permanent,
+                    "payment_type": "partial" if partial_payment else "full",
+                    "remaining_amount": remaining_value if partial_payment else "",
+                    "currency": currency_value if partial_payment else "",
+                },
+            )
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+    return db_get_subscription_detail(int(user_id))
 
 
 def db_extend_subscription(
