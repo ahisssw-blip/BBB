@@ -362,8 +362,24 @@ def _offer_method_keyboard(claim: dict, snapshot: dict[str, dict]) -> InlineKeyb
     return InlineKeyboardMarkup(rows) if rows else InlineKeyboardMarkup([])
 
 
+def _offer_page_keyboard(claim: dict, snapshot: dict[str, dict]) -> InlineKeyboardMarkup:
+    """Build the offer landing-page keyboard with a manual time refresh button."""
+    base = _offer_method_keyboard(claim, snapshot)
+    rows = [list(row) for row in base.inline_keyboard]
+    rows.append(
+        [
+            InlineKeyboardButton(
+                "🔄 تحديث العرض", callback_data=f"offer:refresh:{claim['id']}"
+            )
+        ]
+    )
+    return InlineKeyboardMarkup(rows)
+
+
 def _claim_card(claim: dict, payment: dict | None) -> tuple[str, InlineKeyboardMarkup | None]:
     def with_details(text: str, keyboard: InlineKeyboardMarkup | None):
+        if payment is not None:
+            return text, keyboard
         description = str(claim.get("description") or "").strip()
         if not description:
             return text, keyboard
@@ -426,10 +442,11 @@ def _claim_card(claim: dict, payment: dict | None) -> tuple[str, InlineKeyboardM
         available = _configured_methods(snapshot)
         if not available:
             return with_details(
-                head + "لا توجد وسائل دفع مفعّلة لهذا العرض حالياً. تواصل مع الإدارة.", None
+                head + "لا توجد وسائل دفع مفعّلة لهذا العرض حالياً. تواصل مع الإدارة.",
+                _offer_page_keyboard(claim, snapshot),
             )
         return with_details(
-            head + "اختر طريقة الدفع المناسبة لك:", _offer_method_keyboard(claim, snapshot)
+            head + "اختر طريقة الدفع المناسبة لك:", _offer_page_keyboard(claim, snapshot)
         )
 
     method = payment.get("gateway", "")
@@ -786,6 +803,21 @@ async def offer_user_callback(
                 context.user_data.pop("offer_waiting_payment_id", None)
             await _edit_user_claim_card(context, claim, payment, query)
             await query.answer()
+            return True
+        if parts[1] == "refresh" and len(parts) == 3:
+            claim_id = int(parts[2])
+            active_claim_id = claim_id
+            claim = db_get_offer_claim(claim_id, user_id)
+            if not claim:
+                await query.answer("العرض غير متاح.", show_alert=True)
+                return True
+            payment = db_get_latest_offer_payment(claim_id)
+            if payment and payment.get("status") == "awaiting_txid":
+                context.user_data["offer_waiting_payment_id"] = int(payment["id"])
+            else:
+                context.user_data.pop("offer_waiting_payment_id", None)
+            await _edit_user_claim_card(context, claim, payment, query)
+            await query.answer("✅ تم تحديث العرض.")
             return True
         if parts[1] == "methods" and len(parts) == 3:
             claim_id = int(parts[2])
