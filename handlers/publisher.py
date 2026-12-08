@@ -14,6 +14,7 @@ from telegram import (
     InputMediaVideo,
     LinkPreviewOptions,
     Message,
+    ReplyParameters,
     Update,
 )
 from telegram.constants import ChatType
@@ -629,16 +630,18 @@ async def _publish(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
                 sent = sent_group[0]
                 if markup:
                     try:
-                        await context.bot.edit_message_caption(
+                        sent = await context.bot.send_message(
                             chat_id=chat_id,
-                            message_id=sent.message_id,
-                            caption=(draft["text"] or media[0]["caption"] or "\u2063"),
+                            text="\u2063",
                             reply_markup=markup,
+                            reply_parameters=ReplyParameters(message_id=sent.message_id),
                         )
                     except TelegramError:
-                        logger.warning(
-                            "Could not attach buttons to the first album message",
-                            exc_info=True,
+                        logger.warning("Could not reply to the album with its controls", exc_info=True)
+                        sent = await context.bot.send_message(
+                            chat_id=chat_id,
+                            text="\u2063",
+                            reply_markup=markup,
                         )
         else:
             sent = await context.bot.send_message(
@@ -649,12 +652,15 @@ async def _publish(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
             )
         if sent is None:
             raise TelegramError("Telegram returned no message")
+        interactive_kind = "album_controls" if len(media) > 1 and markup else (
+            "album" if len(media) > 1 else (media[0]["kind"] if media else "text")
+        )
         db_upsert_managed_post(
             chat_id,
             sent.message_id,
-            "album" if len(media) > 1 else (media[0]["kind"] if media else "text"),
-            draft["text"],
-            media[0]["caption"] if media else "",
+            interactive_kind,
+            "" if interactive_kind == "album_controls" else draft["text"],
+            "" if interactive_kind == "album_controls" else (media[0]["caption"] if media else ""),
             "",
             media[0]["file_id"] if media else "",
             buttons_json,
