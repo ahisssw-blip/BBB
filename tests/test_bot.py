@@ -822,9 +822,16 @@ class BotIntegrationTests(unittest.TestCase):
         back_query.message.chat_id = 1291
         update.callback_query = back_query
         asyncio.run(offer_user_callback(update, context, back_query.data))
-        self.assertIn("قيد المراجعة اليدوية", back_query.edits[0][0])
+        self.assertIn("🎁 <b>عرض التفاصيل</b>", back_query.edits[0][0])
+        self.assertNotIn("قيد المراجعة اليدوية", back_query.edits[0][0])
         self.assertEqual(context.user_data.get("offer_waiting_payment_id"), None)
-        self.assertIsNone(back_query.edits[0][1]["reply_markup"])
+        self.assertTrue(
+            any(
+                button.callback_data == f"offer:refresh:{claim['id']}"
+                for row in back_query.edits[0][1]["reply_markup"].inline_keyboard
+                for button in row
+            )
+        )
 
     def test_payment_card_hides_subscription_details_button(self):
         from handlers.offers import _claim_card
