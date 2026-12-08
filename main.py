@@ -57,7 +57,11 @@ from utils.anti_spam import (
     SPAM_MUTE_SECONDS,
 )
 from database import db_get_publisher_channels, db_upsert_linked_channel
-from handlers.publisher import build_publisher_conversation, handle_post_reaction
+from handlers.publisher import (
+    apply_publisher_template,
+    build_publisher_conversation,
+    handle_post_reaction,
+)
 from handlers.payment import cleanup_expired_payment_links_job
 from handlers.offers import expire_due_offer_claims_job
 from handlers.referrals import (
@@ -368,6 +372,8 @@ async def auto_react_to_channel_post(update, context):
     post = update.channel_post
     if post is None:
         return
+
+    await apply_publisher_template(update, context)
 
     is_enabled_publisher_channel = any(
         int(channel["chat_id"]) == int(post.chat_id)
