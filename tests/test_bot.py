@@ -851,6 +851,11 @@ class BotIntegrationTests(unittest.TestCase):
         user_id = 1298
         _, token_hash = self._new_offer(capacity=1)
         _, claim, _ = database.db_claim_offer(token_hash, user_id)
+        payment_id, payment_status = database.db_create_offer_payment(
+            claim["offer_id"], claim["id"], user_id, "usdt", "5"
+        )
+        self.assertTrue(payment_id)
+        self.assertEqual(payment_status, "ok")
         context = SimpleNamespace(user_data={}, bot=FakeBot())
         query = FakeQuery(f"offer:refresh:{claim['id']}")
         update = SimpleNamespace(callback_query=query, effective_user=FakeUser(user_id))
@@ -860,6 +865,8 @@ class BotIntegrationTests(unittest.TestCase):
         self.assertTrue(handled)
         self.assertEqual(query.answers, [(('✅ تم تحديث العرض.',), {})])
         self.assertTrue(query.edits)
+        self.assertIn("🎁", query.edits[0][0])
+        self.assertNotIn("طريقة الدفع:", query.edits[0][0])
         refreshed_keyboard = query.edits[0][1]["reply_markup"]
         self.assertTrue(
             any(
