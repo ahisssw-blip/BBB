@@ -471,6 +471,16 @@ def init_db() -> None:
                 can_edit INTEGER NOT NULL DEFAULT 0,
                 updated_at TEXT NOT NULL DEFAULT ''
             );
+            CREATE TABLE IF NOT EXISTS publisher_templates (
+                chat_id INTEGER PRIMARY KEY,
+                enabled INTEGER NOT NULL DEFAULT 0,
+                reaction_keys_json TEXT NOT NULL DEFAULT '[]',
+                link_text TEXT NOT NULL DEFAULT '',
+                link_url TEXT NOT NULL DEFAULT '',
+                updated_at TEXT NOT NULL DEFAULT '',
+                FOREIGN KEY (chat_id) REFERENCES publisher_channels(chat_id)
+                    ON DELETE CASCADE
+            );
             CREATE TABLE IF NOT EXISTS managed_posts (
                 chat_id INTEGER NOT NULL,
                 message_id INTEGER NOT NULL,
@@ -2792,6 +2802,80 @@ def db_toggle_publisher_channel(chat_id: int) -> bool:
         )
         conn.commit()
         return bool(enabled)
+
+
+def db_get_publisher_templates() -> list[sqlite3.Row]:
+    with db_lock:
+        return (
+            get_db()
+            .execute(
+                """SELECT c.*, COALESCE(t.enabled, 0) AS template_enabled,
+                          COALESCE(t.reaction_keys_json, '[]') AS reaction_keys_json,
+                          COALESCE(t.link_text, '') AS link_text,
+                          COALESCE(t.link_url, '') AS link_url
+                   FROM publisher_channels AS c
+                   LEFT JOIN publisher_templates AS t ON t.chat_id=c.chat_id
+                  ORDER BY c.title COLLATE NOCASE, c.chat_id"""
+            )
+            .fetchall()
+        )
+
+
+def db_get_publisher_template(chat_id: int) -> sqlite3.Row | None:
+    with db_lock:
+        return get_db().execute(
+            """SELECT c.*, COALESCE(t.enabled, 0) AS template_enabled,
+                      COALESCE(t.reaction_keys_json, '[]') AS reaction_keys_json,
+                      COALESCE(t.link_text, '') AS link_text,
+                      COALESCE(t.link_url, '') AS link_url
+                 FROM publisher_channels AS c
+                 LEFT JOIN publisher_templates AS t ON t.chat_id=c.chat_id
+                WHERE c.chat_id=?""",
+            (int(chat_id),),
+        ).fetchone()
+
+
+def db_set_publisher_template(
+    chat_id: int,
+    enabled: bool,
+    reaction_keys_json: str,
+    link_text: str,
+    link_url: str,
+) -> None:
+    now = datetime.datetime.now(datetime.timezone.utc).isoformat()
+    with db_lock:
+        conn = get_db()
+        conn.execute(
+            """INSERT INTO publisher_templates
+                   (chat_id, enabled, reaction_keys_json, link_text, link_url, updated_at)
+               VALUES (?, ?, ?, ?, ?, ?)
+               ON CONFLICT(chat_id) DO UPDATE SET
+                   enabled=excluded.enabled,
+                   reaction_keys_json=excluded.reaction_keys_json,
+                   link_text=excluded.link_text,
+                   link_url=excluded.link_url,
+                   updated_at=excluded.updated_at""",
+            (int(chat_id), int(enabled), reaction_keys_json, link_text, link_url, now),
+        )
+        conn.commit()
+
+
+def db_toggle_publisher_template(chat_id: int) -> bool:
+    with db_lock:
+        conn = get_db()
+        row = conn.execute(
+            "SELECT enabled FROM publisher_templates WHERE chat_id=?", (int(chat_id),)
+        ).fetchone()
+        enabled = not bool(row and row[0])
+        conn.execute(
+            """INSERT INTO publisher_templates(chat_id, enabled, updated_at)
+               VALUES (?, ?, ?)
+               ON CONFLICT(chat_id) DO UPDATE SET
+                   enabled=excluded.enabled, updated_at=excluded.updated_at""",
+            (int(chat_id), int(enabled), datetime.datetime.now(datetime.timezone.utc).isoformat()),
+        )
+        conn.commit()
+        return enabled
 
 
 def db_get_managed_post(chat_id: int, message_id: int) -> sqlite3.Row | None:
