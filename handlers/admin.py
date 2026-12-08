@@ -1201,11 +1201,12 @@ async def handle_partial_payment_acceptance_input(
     decision = context.user_data.get("payment_partial_acceptance")
     if not isinstance(decision, dict):
         return False
-    parts = [part.strip() for part in text.split(";", 3)]
+    separator = "-" if "-" in text else ";"
+    parts = [part.strip() for part in text.split(separator, 3)]
     if len(parts) < 2 or not parts[0] or not parts[1]:
         await update.message.reply_text(
-            "الصيغة غير صحيحة. أرسل: المبلغ المدفوع;المبلغ المتبقي;العملة;ملاحظة اختيارية\n"
-            "مثال: 10;5;USD;دفعة أولى"
+            "الصيغة غير صحيحة. أرسل: المبلغ المدفوع-المبلغ المتبقي-العملة-ملاحظة اختيارية\n"
+            "مثال: 10-5-USD-دفعة أولى"
         )
         return True
     paid_amount, remaining_amount = parts[0], parts[1]
@@ -2827,8 +2828,8 @@ async def handle_admin_callback(update: Update, context: ContextTypes.DEFAULT_TY
             await query.answer()
             await query.edit_message_text(
                 f"أدخل بيانات القبول الجزئي لطلب الدفع #{payment_id} بالصيغة:\n"
-                "المبلغ المدفوع;المبلغ المتبقي;العملة;ملاحظة اختيارية\n\n"
-                "مثال: 10;5;USD;دفعة أولى",
+                "المبلغ المدفوع-المبلغ المتبقي-العملة-ملاحظة اختيارية\n\n"
+                "مثال: 10-5-USD-دفعة أولى",
                 reply_markup=InlineKeyboardMarkup(
                     [[InlineKeyboardButton("❌ إلغاء", callback_data="adm_pending")]]
                 ),
