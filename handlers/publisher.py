@@ -76,6 +76,15 @@ def _menu_keyboard() -> InlineKeyboardMarkup:
     )
 
 
+def _post_publish_keyboard() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(
+        [
+            [InlineKeyboardButton("📝 اختيار قناة لمنشور جديد", callback_data="pub:after_new")],
+            [InlineKeyboardButton("🔙 العودة إلى لوحة التحكم", callback_data="pub:after_admin")],
+        ]
+    )
+
+
 def _eligible_channels() -> list[Any]:
     return [
         channel
@@ -203,7 +212,7 @@ def _keyboard_from_data(
     keyboard = [
         [InlineKeyboardButton(button["text"], url=button["url"]) for button in row] for row in rows
     ]
-    if reaction_counts is not None:
+    if reaction_counts is not None and reaction_keys:
         keyboard.append(
             [
                 InlineKeyboardButton(
@@ -262,6 +271,18 @@ async def start_new_post(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         return MENU
     await _safe_edit(update.callback_query, "منشور جديد — اختر القناة مباشرة:", _channels_keyboard(channels, True))
     return CHOOSE_CHANNEL
+
+
+async def return_to_admin(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    if not _is_owner(update):
+        await update.callback_query.answer("هذه الميزة مخصصة لمالك البوت فقط.", show_alert=True)
+        return ConversationHandler.END
+    from handlers.admin import edit_admin_panel_message
+
+    await update.callback_query.answer()
+    await edit_admin_panel_message(update.callback_query, update.effective_user.id)
+    context.user_data.pop("publisher_draft", None)
+    return ConversationHandler.END
 
 
 async def _cancel(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
@@ -570,7 +591,11 @@ async def _publish(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
         if not can_post:
             raise TelegramError("publisher permissions missing")
         buttons_json = json.dumps(draft["buttons"], ensure_ascii=False)
-        markup = _keyboard_from_data(draft["buttons"], {}, draft["reaction_keys"] or None)
+        markup = _keyboard_from_data(
+            draft["buttons"],
+            {} if draft["reaction_keys"] else None,
+            draft["reaction_keys"],
+        )
         sent: Message | None = None
         media = draft["media"]
         if media:
@@ -589,22 +614,47 @@ async def _publish(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
                 else:
                     sent = await context.bot.send_video(video=item["file_id"], **kwargs)
             else:
-                group = []
-                for index, item in enumerate(media):
-                    caption = draft["text"] if index == 0 else item["caption"]
-                    media_cls = InputMediaPhoto if item["kind"] == "photo" else InputMediaVideo
-                    group.append(media_cls(media=item["file_id"], caption=caption or None, has_spoiler=draft["blur"]))
-                sent_group = await context.bot.send_media_group(chat_id=chat_id, media=group)
-                sent = sent_group[0]
                 if markup:
-                    try:
-                        await context.bot.edit_message_reply_markup(
-                            chat_id=chat_id,
-                            message_id=sent.message_id,
-                            reply_markup=markup,
+                    first = media[0]
+                    first_caption = draft["text"] or first["caption"]
+                    first_kwargs = {
+                        "chat_id": chat_id,
+                        "caption": first_caption or None,
+                        "reply_markup": markup,
+                        "disable_notification": False,
+                        "has_spoiler": draft["blur"],
+                    }
+                    if first["kind"] == "photo":
+                        sent = await context.bot.send_photo(photo=first["file_id"], **first_kwargs)
+                    else:
+                        sent = await context.bot.send_video(video=first["file_id"], **first_kwargs)
+                    remaining = media[1:]
+                    if remaining:
+                        group = []
+                        for item in remaining:
+                            media_cls = InputMediaPhoto if item["kind"] == "photo" else InputMediaVideo
+                            group.append(
+                                media_cls(
+                                    media=item["file_id"],
+                                    caption=item["caption"] or None,
+                                    has_spoiler=draft["blur"],
+                                )
+                            )
+                        await context.bot.send_media_group(chat_id=chat_id, media=group)
+                else:
+                    group = []
+                    for index, item in enumerate(media):
+                        caption = draft["text"] if index == 0 else item["caption"]
+                        media_cls = InputMediaPhoto if item["kind"] == "photo" else InputMediaVideo
+                        group.append(
+                            media_cls(
+                                media=item["file_id"],
+                                caption=caption or None,
+                                has_spoiler=draft["blur"],
+                            )
                         )
-                    except TelegramError:
-                        logger.warning("Could not attach buttons to the first album message", exc_info=True)
+                    sent_group = await context.bot.send_media_group(chat_id=chat_id, media=group)
+                    sent = sent_group[0]
         else:
             sent = await context.bot.send_message(
                 chat_id=chat_id,
@@ -626,7 +676,10 @@ async def _publish(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
             bool(draft["reaction_keys"]),
             json.dumps(draft["reaction_keys"], ensure_ascii=False),
         )
-        await query.edit_message_text(f"✅ تم نشر المنشور بنجاح في قناة: {title}")
+        await query.edit_message_text(
+            f"✅ تم نشر المنشور بنجاح على القناة: {title}",
+            reply_markup=_post_publish_keyboard(),
+        )
         context.user_data.pop("publisher_draft", None)
         return ConversationHandler.END
     except Exception:
@@ -672,6 +725,8 @@ def build_publisher_conversation() -> ConversationHandler:
         entry_points=[
             CallbackQueryHandler(start_publisher, pattern=r"^pub:menu$"),
             CallbackQueryHandler(start_new_post, pattern=r"^pub:new$"),
+            CallbackQueryHandler(start_new_post, pattern=r"^pub:after_new$"),
+            CallbackQueryHandler(return_to_admin, pattern=r"^pub:after_admin$"),
         ],
         per_message=False,
         states={
