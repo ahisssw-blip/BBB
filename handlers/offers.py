@@ -25,6 +25,7 @@ from database import (
     db_count_offer_payments,
     db_count_offers,
     db_create_offer,
+    db_delete_offers,
     db_create_offer_payment,
     db_decide_offer_payment,
     db_get_latest_offer_payment,
@@ -1402,6 +1403,7 @@ def _offer_admin_home() -> tuple[str, InlineKeyboardMarkup]:
         [
             [InlineKeyboardButton("➕ إنشاء رابط عرض", callback_data="offer_admin:create")],
             [InlineKeyboardButton("📋 العروض والسجلات", callback_data="offer_admin:list:0")],
+            [InlineKeyboardButton("🗑 حذف عروض سابقة", callback_data="offer_admin:delete_list:0")],
             [InlineKeyboardButton("⚙️ إعداد وسائل الدفع", callback_data="offer_admin:settings")],
             [
                 InlineKeyboardButton(
@@ -1515,12 +1517,12 @@ def _offer_list(page: int) -> tuple[str, InlineKeyboardMarkup]:
             else f"ينتهي: {_fmt_date(offer['expires_at'])}"
         )
         lines.append(
-            f"<b>#{offer['id']} — {html.escape(offer['title'])}</b> | {status}\nالمقاعد: {offer['claimed_count']}/{offer['capacity']} | {timer}"
+            f"<b>#{offer['display_number']} — {html.escape(offer['title'])}</b> | {status}\nالمقاعد: {offer['claimed_count']}/{offer['capacity']} | {timer}"
         )
         rows.append(
             [
                 InlineKeyboardButton(
-                    f"عرض #{offer['id']} · {status}",
+                    f"عرض #{offer['display_number']} · {status}",
                     callback_data=f"offer_admin:detail:{offer['id']}",
                 )
             ]
@@ -1534,6 +1536,102 @@ def _offer_list(page: int) -> tuple[str, InlineKeyboardMarkup]:
         rows.append(nav)
     rows.append([InlineKeyboardButton("🔙 رجوع", callback_data="offer_admin:home")])
     return "\n\n".join(lines), InlineKeyboardMarkup(rows)
+
+
+def _offer_delete_list(page: int, selected_ids: list[int]) -> tuple[str, InlineKeyboardMarkup]:
+    page_size = 6
+    total = db_count_offers()
+    total_pages = max(1, (total + page_size - 1) // page_size)
+    page = max(0, min(int(page), total_pages - 1))
+    offers = db_list_offers(page_size, page * page_size)
+    selected = {int(offer_id) for offer_id in selected_ids}
+    lines = [
+        "🗑 <b>حذف عروض سابقة</b>",
+        f"حدد العروض التي تريد حذفها؛ المحدد الآن: <b>{len(selected)}</b>.",
+        "سيُحذف العرض وسجلات حجوزاته ودفعاته نهائيًا، ثم يتجدد الترقيم الظاهر تلقائيًا.",
+        "",
+    ]
+    rows = []
+    if not offers:
+        lines.append("لا توجد عروض محفوظة.")
+    for offer in offers:
+        offer_id = int(offer["id"])
+        marker = "☑️" if offer_id in selected else "⬜️"
+        title = str(offer["title"] or "")
+        if len(title) > 26:
+            title = title[:25] + "…"
+        rows.append(
+            [
+                InlineKeyboardButton(
+                    f"{marker} #{offer['display_number']} · {title}",
+                    callback_data=f"offer_admin:delete_toggle:{offer_id}:{page}",
+                )
+            ]
+        )
+    nav = []
+    if page > 0:
+        nav.append(
+            InlineKeyboardButton("◀️ الأحدث", callback_data=f"offer_admin:delete_list:{page - 1}")
+        )
+    if page + 1 < total_pages:
+        nav.append(
+            InlineKeyboardButton("الأقدم ▶️", callback_data=f"offer_admin:delete_list:{page + 1}")
+        )
+    if nav:
+        rows.append(nav)
+    if selected:
+        rows.append(
+            [
+                InlineKeyboardButton(
+                    f"🗑 مراجعة حذف المحدد ({len(selected)})",
+                    callback_data=f"offer_admin:delete_review:{page}",
+                )
+            ]
+        )
+    rows.extend(
+        [
+            [InlineKeyboardButton("🔙 العروض", callback_data="offer_admin:list:0")],
+            [InlineKeyboardButton("رجوع إلى إدارة العروض", callback_data="offer_admin:home")],
+        ]
+    )
+    return "\n".join(lines), InlineKeyboardMarkup(rows)
+
+
+def _offer_delete_confirmation(selected_ids: list[int], return_page: int):
+    selected_offers = [
+        offer for offer_id in selected_ids if (offer := db_get_offer(int(offer_id))) is not None
+    ]
+    lines = [
+        "⚠️ <b>تأكيد الحذف النهائي</b>",
+        f"سيتم حذف <b>{len(selected_offers)}</b> عرض/عروض مع جميع سجلاتها المرتبطة من قاعدة البيانات.",
+    ]
+    for offer in selected_offers[:8]:
+        lines.append(f"• #{offer['display_number']} — {html.escape(str(offer['title']))}")
+    if len(selected_offers) > 8:
+        lines.append(f"• و{len(selected_offers) - 8} عروض أخرى")
+    if not selected_offers:
+        lines.append("لم تعد العروض المحددة موجودة.")
+    rows = []
+    if selected_offers:
+        rows.append(
+            [
+                InlineKeyboardButton(
+                    "✅ تأكيد الحذف النهائي", callback_data="offer_admin:delete_confirm"
+                )
+            ]
+        )
+    rows.extend(
+        [
+            [
+                InlineKeyboardButton(
+                    "إلغاء والعودة للتحديد",
+                    callback_data=f"offer_admin:delete_list:{max(0, int(return_page))}",
+                )
+            ],
+            [InlineKeyboardButton("🔙 إدارة العروض", callback_data="offer_admin:home")],
+        ]
+    )
+    return "\n".join(lines), InlineKeyboardMarkup(rows)
 
 
 def _offer_detail(offer_id: int, link_url: str | None = None) -> tuple[str, InlineKeyboardMarkup]:
@@ -1570,7 +1668,7 @@ def _offer_detail(offer_id: int, link_url: str | None = None) -> tuple[str, Inli
         else "لا يوجد رابط ثابت حاليًا؛ اضغط «الرابط الثابت» لإنشائه مرة واحدة.\n"
     )
     text = (
-        f"🎁 <b>العرض #{offer['id']}</b>\n\nالعنوان: {html.escape(offer['title'])}\n"
+        f"🎁 <b>العرض #{offer['display_number']}</b>\n\nالعنوان: {html.escape(offer['title'])}\n"
         f"تفاصيل الاشتراك: {html.escape(str(offer.get('description') or 'لم تُضف تفاصيل.'))}\n"
         f"الحالة: <b>{status}</b>\nالحجوزات: <b>{offer['claimed_count']}/{offer['capacity']}</b>\n"
         f"طرق الدفع الفعالة: {html.escape(active_method_labels)}\n"
@@ -1648,7 +1746,9 @@ def _payment_log(offer_id: int, page: int) -> tuple[str, InlineKeyboardMarkup]:
     page = max(0, int(page))
     payments = db_list_offer_payments(offer_id, "all", 6, page * 6)
     rows = []
-    lines = [f"🧾 <b>سجل دفعات العرض #{offer_id}</b>", ""]
+    offer = db_get_offer(offer_id)
+    display_number = offer["display_number"] if offer else offer_id
+    lines = [f"🧾 <b>سجل دفعات العرض #{display_number}</b>", ""]
     if not payments:
         lines.append("لا توجد طلبات دفع بعد.")
     status_label = {
@@ -1823,10 +1923,12 @@ async def _finish_offer_creation(context, admin_id: int, flow: dict) -> None:
         if flow.get("description")
         else "\nتفاصيل الاشتراك: لم تُضف."
     )
+    created_offer = db_get_offer(offer_id) or {"display_number": offer_id}
     await _edit_admin_prompt(
         context,
         {},
-        f"✅ تم إنشاء العرض #{offer_id}\n\nالعنوان: {html.escape(flow['title'])}"
+        f"✅ تم إنشاء العرض #{created_offer['display_number']}\n\nالعنوان: "
+        f"{html.escape(flow['title'])}"
         f"\nالحصة: {flow['capacity']} مستخدم\nينتهي للجميع: {_fmt_date(expires)}"
         f"\nوسائل الدفع: {', '.join(METHOD_LABELS[m] for m in ready)}"
         f"{description_line}\n\nالرابط الثابت لهذا العرض:\n<code>{html.escape(link)}</code>\n"
@@ -1848,6 +1950,7 @@ async def offer_admin_callback(
     action = parts[1] if len(parts) > 1 else ""
     try:
         if action == "home":
+            context.user_data.pop("offer_delete_selection", None)
             text, keyboard = _offer_admin_home()
             await _safe_edit_callback_text(
                 context, query, text, reply_markup=keyboard, parse_mode=ParseMode.HTML
@@ -1977,6 +2080,46 @@ async def offer_admin_callback(
             text, keyboard = _offer_list(int(parts[2]))
             await _safe_edit_callback_text(
                 context, query, text, reply_markup=keyboard, parse_mode=ParseMode.HTML
+            )
+        elif action == "delete_list" and len(parts) == 3:
+            selected = context.user_data.setdefault("offer_delete_selection", [])
+            text, keyboard = _offer_delete_list(int(parts[2]), selected)
+            await _safe_edit_callback_text(
+                context, query, text, reply_markup=keyboard, parse_mode=ParseMode.HTML
+            )
+        elif action == "delete_toggle" and len(parts) == 4:
+            offer_id, page = int(parts[2]), int(parts[3])
+            selected = context.user_data.setdefault("offer_delete_selection", [])
+            selected = {int(item) for item in selected}
+            if offer_id in selected:
+                selected.remove(offer_id)
+            elif db_get_offer(offer_id):
+                selected.add(offer_id)
+            context.user_data["offer_delete_selection"] = sorted(selected)
+            text, keyboard = _offer_delete_list(page, sorted(selected))
+            await _safe_edit_callback_text(
+                context, query, text, reply_markup=keyboard, parse_mode=ParseMode.HTML
+            )
+        elif action == "delete_review" and len(parts) == 3:
+            selected = context.user_data.get("offer_delete_selection", [])
+            if not selected:
+                await query.answer("حدد عرضًا واحدًا على الأقل أولاً.", show_alert=True)
+                return True
+            text, keyboard = _offer_delete_confirmation(selected, int(parts[2]))
+            await _safe_edit_callback_text(
+                context, query, text, reply_markup=keyboard, parse_mode=ParseMode.HTML
+            )
+        elif action == "delete_confirm":
+            selected = context.user_data.get("offer_delete_selection", [])
+            deleted = db_delete_offers(selected, update.effective_user.id)
+            context.user_data.pop("offer_delete_selection", None)
+            text, keyboard = _offer_list(0)
+            await _safe_edit_callback_text(
+                context,
+                query,
+                f"🗑 تم حذف {deleted} عرض/عروض نهائيًا من قاعدة البيانات، وأُعيد ترقيم العروض المتبقية تلقائيًا.\n\n{text}",
+                reply_markup=keyboard,
+                parse_mode=ParseMode.HTML,
             )
         elif action == "detail" and len(parts) == 3:
             flow = context.user_data.get("offer_admin_flow")
