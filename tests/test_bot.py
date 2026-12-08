@@ -2564,6 +2564,35 @@ class SubscriptionFeatureTests(unittest.TestCase):
         self.assertEqual(permanent["is_permanent"], 1)
         self.assertIsNone(permanent["expires_at"])
 
+    def test_admin_user_search_includes_non_subscribers_and_quiet_activation_button(self):
+        from handlers.admin import subscriptions_view
+
+        database.db_upsert_user(FakeUser(5151, "No Plan", "quiet_target"))
+
+        self.assertEqual(database.db_count_bot_users("quiet_target"), 1)
+        self.assertEqual(database.db_count_subscriptions("all", "quiet_target"), 0)
+        result = database.db_search_bot_users("quiet_target")
+        self.assertEqual(len(result), 1)
+        self.assertEqual(result[0]["user_id"], 5151)
+        self.assertEqual(result[0]["status"], "none")
+
+        text, keyboard = subscriptions_view(0, "all", "quiet_target")
+        self.assertIn("بحث في مستخدمي البوت", text)
+        self.assertIn("غير مشترك", text)
+        callbacks = [button.callback_data for row in keyboard.inline_keyboard for button in row]
+        self.assertIn("adm_sub:quiet_activation:5151", callbacks)
+
+    def test_admin_user_search_shows_active_subscription_state(self):
+        from handlers.admin import subscriptions_view
+
+        database.db_extend_subscription(4242, 777, 30)
+        result = database.db_search_bot_users("subscriber")
+        self.assertEqual(len(result), 1)
+        self.assertEqual(result[0]["status"], "active")
+
+        text, _ = subscriptions_view(0, "all", "subscriber")
+        self.assertIn("✅ مشترك", text)
+
     def test_main_menu_ignores_telegram_unchanged_message_bad_request(self):
         from handlers.user import show_main_menu
 
