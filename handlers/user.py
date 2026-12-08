@@ -263,10 +263,14 @@ async def show_private_sub_menu(update: Update, context: ContextTypes.DEFAULT_TY
 
 
 async def show_subscription_status(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """عرض الحالة العامة للاشتراك مع رابط منفصل للدفعة قيد المعالجة."""
+    """عرض الحالة العامة للاشتراك وتفاصيل الدفعة الجزئية مباشرة."""
     user = update.effective_user
     status = db_get_subscription_status(user.id)
     state = str(status.get("status") or "none").lower()
+    payment = status.get("payment_status") or {}
+    partial_payment = bool(
+        payment.get("enabled") and str(payment.get("remaining_amount") or "").strip()
+    )
     if state == "active":
         if status.get("is_permanent"):
             expiry = "دائم — لا يوجد تاريخ انتهاء"
@@ -305,23 +309,27 @@ async def show_subscription_status(update: Update, context: ContextTypes.DEFAULT
     elif state == "pending":
         text = (
             "📋 <b>حالة اشتراكك</b>\n\nالحالة: ⏳ <b>قيد المعالجة</b>\n"
-            "➡️ <b>الخطوة التالية:</b> افتح «قيد المعالجة» لمعرفة المبلغ المتبقي أو انتظر مراجعة الإدارة."
+            "➡️ <b>الخطوة التالية:</b> انتظر مراجعة الإدارة وإكمال الدفع."
         )
+        if partial_payment:
+            currency = str(payment.get("currency") or "USD")
+            text += (
+                "\n\n<b>تفاصيل الدفعة</b>\n"
+                f"دفعت: <b>{escape(str(payment.get('paid_amount') or '0'))} {escape(currency)}</b>\n"
+                f"المبلغ المتبقي: <b>{escape(str(payment.get('remaining_amount')))} {escape(currency)}</b>\n"
+                "لإتمام الاشتراك تواصل مع إدارة البوت."
+            )
     else:
         text = (
             "📋 <b>حالة اشتراكك</b>\n\nالحالة: ❌ <b>غير مشترك</b>\n"
             "➡️ <b>الخطوة التالية:</b> اختر طريقة الاشتراك المناسبة أو تواصل مع الإدارة."
         )
-    payment = status.get("payment_status") or {}
-    pending_payment = payment.get("enabled") or state == "pending"
+    pending_payment = (payment.get("enabled") or state == "pending") and not partial_payment
     keyboard_rows = []
     if pending_payment:
         keyboard_rows.append(
             [InlineKeyboardButton("⏳ قيد المعالجة", callback_data="subscription_pending")]
         )
-    if payment.get("enabled") and str(payment.get("remaining_amount") or "").strip():
-        # Details are shown on the dedicated processing screen.
-        pass
     note = str(status.get("admin_note") or "").strip()
     if note and state != "pending":
         text += f"\n\n📝 <b>ملاحظة من الإدارة:</b>\n{escape(note)}"
