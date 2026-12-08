@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+import sqlite3
 from typing import Any
 
 from telegram import (
@@ -29,8 +30,12 @@ from config import OWNER_ID
 from database import (
     db_get_managed_post,
     db_get_publisher_channels,
+    db_get_publisher_template,
+    db_get_publisher_templates,
     db_set_post_reaction,
+    db_set_publisher_template,
     db_toggle_publisher_channel,
+    db_toggle_publisher_template,
     db_upsert_managed_post,
     db_upsert_publisher_channel,
 )
@@ -39,6 +44,7 @@ logger = logging.getLogger(__name__)
 
 MENU, WAIT_CHANNEL, CHOOSE_CHANNEL, OPTIONS, WAIT_TEXT, WAIT_MEDIA, WAIT_BUTTON = range(7)
 REACTION_MENU = 7
+TEMPLATE_MENU, TEMPLATE_EDITOR, TEMPLATE_REACTIONS, TEMPLATE_WAIT_LINK = range(8, 12)
 
 CANCEL = "pub:cancel"
 REACTIONS = {
@@ -69,6 +75,7 @@ def _menu_keyboard() -> InlineKeyboardMarkup:
                 InlineKeyboardButton("➕ إضافة قناة نشر", callback_data="pub:add_channel"),
                 InlineKeyboardButton("📡 قنوات النشر", callback_data="pub:channels"),
             ],
+            [InlineKeyboardButton("🧩 قوالب النشر لكل قناة", callback_data="pub:templates")],
             [InlineKeyboardButton("🔙 لوحة التحكم", callback_data="pub:admin_back")],
         ]
     )
@@ -78,6 +85,7 @@ def _post_publish_keyboard() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(
         [
             [InlineKeyboardButton("📝 اختيار قناة لمنشور جديد", callback_data="pub:after_new")],
+            [InlineKeyboardButton("🧩 قوالب النشر لكل قناة", callback_data="pub:templates")],
             [InlineKeyboardButton("🔙 العودة إلى لوحة التحكم", callback_data="pub:after_admin")],
         ]
     )
@@ -103,6 +111,8 @@ def _channels_keyboard(channels: list[Any], select: bool = False) -> InlineKeybo
             label = f"{'تعطيل' if channel['enabled'] else 'تفعيل'} · {status} · {title[:30]}"
             data = f"pub:toggle:{channel['chat_id']}"
         rows.append([InlineKeyboardButton(label, callback_data=data)])
+    if select:
+        rows.append([InlineKeyboardButton("🧩 قوالب النشر لكل قناة", callback_data="pub:templates")])
     rows.append(
         [
             InlineKeyboardButton(
@@ -126,6 +136,97 @@ def _draft(context: ContextTypes.DEFAULT_TYPE) -> dict[str, Any]:
             "buttons": [],
             "reaction_keys": [],
         },
+    )
+
+
+def _template_from_row(context: ContextTypes.DEFAULT_TYPE, row: Any) -> dict[str, Any]:
+    try:
+        reaction_keys = json.loads(row["reaction_keys_json"] or "[]")
+    except (TypeError, json.JSONDecodeError):
+        reaction_keys = []
+    if not isinstance(reaction_keys, list):
+        reaction_keys = []
+    template = {
+        "chat_id": int(row["chat_id"]),
+        "enabled": bool(row["template_enabled"]),
+        "reaction_keys": [key for key in reaction_keys if key in REACTIONS][:2],
+        "link_text": str(row["link_text"] or ""),
+        "link_url": str(row["link_url"] or ""),
+    }
+    context.user_data["publisher_template_draft"] = template
+    return template
+
+
+def _template(context: ContextTypes.DEFAULT_TYPE) -> dict[str, Any]:
+    return context.user_data.setdefault(
+        "publisher_template_draft",
+        {"chat_id": None, "enabled": False, "reaction_keys": [], "link_text": "", "link_url": ""},
+    )
+
+
+def _template_channels_keyboard() -> InlineKeyboardMarkup:
+    rows = []
+    for channel in db_get_publisher_templates():
+        title = str(channel["title"] or channel["chat_id"])
+        status = "مفعّل" if channel["template_enabled"] else "متوقف"
+        rows.append(
+            [
+                InlineKeyboardButton(
+                    f"{title[:38]} · القالب {status}",
+                    callback_data=f"pub:template:{channel['chat_id']}",
+                )
+            ]
+        )
+    rows.append([InlineKeyboardButton("🔙 إدارة قنوات النشر", callback_data="pub:back")])
+    return InlineKeyboardMarkup(rows)
+
+
+def _template_editor_keyboard(template: dict[str, Any]) -> InlineKeyboardMarkup:
+    reactions = "، ".join(REACTIONS[key] for key in template["reaction_keys"]) or "غير محددين"
+    link = template["link_text"] or "غير مضاف"
+    toggle = "⏸ إيقاف القالب" if template["enabled"] else "▶️ تشغيل القالب"
+    return InlineKeyboardMarkup(
+        [
+            [
+                InlineKeyboardButton(
+                    f"التفاعلات: {reactions}", callback_data="pub:template_reactions"
+                )
+            ],
+            [
+                InlineKeyboardButton(
+                    f"زر الرابط: {link[:36]}", callback_data="pub:template_link"
+                )
+            ],
+            [InlineKeyboardButton(toggle, callback_data="pub:template_toggle")],
+            [InlineKeyboardButton("🔙 قوالب القنوات", callback_data="pub:templates")],
+        ]
+    )
+
+
+def _template_reaction_keyboard(template: dict[str, Any]) -> InlineKeyboardMarkup:
+    rows = []
+    choices = list(REACTION_CHOICES.items())
+    for start in range(0, len(choices), 4):
+        rows.append(
+            [
+                InlineKeyboardButton(
+                    ("✅ " if key in template["reaction_keys"] else "▫️ ") + emoji,
+                    callback_data=f"pub:template_reaction:{key}",
+                )
+                for key, emoji in choices[start : start + 4]
+            ]
+        )
+    rows.append([InlineKeyboardButton("🔙 رجوع للقالب", callback_data="pub:template_editor")])
+    return InlineKeyboardMarkup(rows)
+
+
+def _persist_template(template: dict[str, Any]) -> None:
+    db_set_publisher_template(
+        int(template["chat_id"]),
+        bool(template["enabled"]),
+        json.dumps(template["reaction_keys"][:2], ensure_ascii=False),
+        template["link_text"],
+        template["link_url"],
     )
 
 
@@ -367,6 +468,78 @@ async def callback_router(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
         await query.answer()
         await _safe_edit(query, "قنوات النشر المسجلة:", _channels_keyboard(db_get_publisher_channels()))
         return MENU
+    if data == "pub:templates":
+        await query.answer()
+        await _safe_edit(query, "اختر القناة التي تريد تعديل قالبها:", _template_channels_keyboard())
+        return TEMPLATE_MENU
+    if data == "pub:template_editor":
+        template = _template(context)
+        await query.answer()
+        await _safe_edit(query, "قالب النشر للقناة:", _template_editor_keyboard(template))
+        return TEMPLATE_EDITOR
+    if data.startswith("pub:template:"):
+        try:
+            chat_id = int(data.rsplit(":", 1)[1])
+            row = db_get_publisher_template(chat_id)
+            if row is None:
+                raise ValueError("missing channel")
+            template = _template_from_row(context, row)
+            await query.answer()
+            await _safe_edit(query, "قالب النشر للقناة:", _template_editor_keyboard(template))
+            return TEMPLATE_EDITOR
+        except (TypeError, ValueError):
+            await query.answer("القناة غير موجودة.", show_alert=True)
+            return TEMPLATE_MENU
+    if data == "pub:template_reactions":
+        template = _template(context)
+        await query.answer()
+        await _safe_edit(
+            query,
+            "اختر زري التفاعل (يمكن تحديد زرين فقط):",
+            _template_reaction_keyboard(template),
+        )
+        return TEMPLATE_REACTIONS
+    if data.startswith("pub:template_reaction:"):
+        key = data.rsplit(":", 1)[1]
+        template = _template(context)
+        if key in REACTION_CHOICES:
+            if key in template["reaction_keys"]:
+                template["reaction_keys"].remove(key)
+            elif len(template["reaction_keys"]) < 2:
+                template["reaction_keys"].append(key)
+            else:
+                await query.answer("القالب يسمح بزرّي تفاعل فقط.", show_alert=True)
+                return TEMPLATE_REACTIONS
+            _persist_template(template)
+        await query.answer()
+        await _safe_edit(
+            query,
+            "اختر زري التفاعل (يمكن تحديد زرين فقط):",
+            _template_reaction_keyboard(template),
+        )
+        return TEMPLATE_REACTIONS
+    if data == "pub:template_link":
+        await query.answer()
+        context.user_data["publisher_prompt_message_id"] = query.message.message_id
+        await _safe_edit(
+            query,
+            "أرسل زر الرابط بهذه الصيغة: اسم الزر - https://example.com\nأرسل «بدون» لحذف زر الرابط.",
+            _cancel_keyboard(),
+        )
+        return TEMPLATE_WAIT_LINK
+    if data == "pub:template_toggle":
+        template = _template(context)
+        if not template["enabled"] and (
+            len(template["reaction_keys"]) != 2
+            or not template["link_text"]
+            or not template["link_url"]
+        ):
+            await query.answer("أضف زري تفاعل وزر رابط قبل تشغيل القالب.", show_alert=True)
+            return TEMPLATE_EDITOR
+        template["enabled"] = db_toggle_publisher_template(int(template["chat_id"]))
+        await query.answer("تم تحديث حالة القالب.")
+        await _safe_edit(query, "قالب النشر للقناة:", _template_editor_keyboard(template))
+        return TEMPLATE_EDITOR
     if data.startswith("pub:toggle:"):
         try:
             enabled = db_toggle_publisher_channel(int(data.rsplit(":", 1)[1]))
@@ -564,6 +737,89 @@ async def receive_button(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     return OPTIONS
 
 
+async def receive_template_link(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    message = update.effective_message
+    template = _template(context)
+    try:
+        buttons = _parse_url_buttons(message.text or "")
+        if len(buttons) > 1 or (buttons and len(buttons[0]) != 1):
+            raise ValueError("القالب يقبل زر رابط واحدًا فقط.")
+        button = buttons[0][0] if buttons else None
+        template["link_text"] = button["text"] if button else ""
+        template["link_url"] = button["url"] if button else ""
+        _persist_template(template)
+    except ValueError as exc:
+        await _delete_input(message)
+        await _show_prompt_result(update, context, str(exc), _cancel_keyboard())
+        return TEMPLATE_WAIT_LINK
+    await _delete_input(message)
+    await _show_prompt_result(
+        update,
+        context,
+        "تم حفظ زر الرابط في قالب القناة.",
+        _template_editor_keyboard(template),
+    )
+    return TEMPLATE_EDITOR
+
+
+async def apply_publisher_template(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Add a channel's configured inline buttons to eligible direct posts."""
+    post = update.channel_post
+    if post is None or getattr(post, "media_group_id", None):
+        return
+    try:
+        row = db_get_publisher_template(int(post.chat_id))
+    except sqlite3.OperationalError:
+        logger.warning("Publisher template storage is unavailable; skipping template injection")
+        return
+    if row is None or not row["enabled"] or not row["template_enabled"] or not row["can_post"]:
+        return
+    try:
+        reaction_keys = json.loads(row["reaction_keys_json"] or "[]")
+    except (TypeError, json.JSONDecodeError):
+        return
+    if not isinstance(reaction_keys, list) or len(reaction_keys) != 2:
+        return
+    reaction_keys = [key for key in reaction_keys if key in REACTIONS]
+    if len(reaction_keys) != 2 or not row["link_text"] or not row["link_url"]:
+        return
+    if post.text:
+        kind, text, caption, media_file_id = "text", post.text, "", ""
+    elif post.photo:
+        kind, text, caption, media_file_id = "photo", "", post.caption or "", post.photo[-1].file_id
+    elif post.video:
+        kind, text, caption, media_file_id = "video", "", post.caption or "", post.video.file_id
+    else:
+        return
+    buttons = [[{"text": str(row["link_text"]), "url": str(row["link_url"])}]]
+    markup = _keyboard_from_data(buttons, {}, reaction_keys)
+    try:
+        await context.bot.edit_message_reply_markup(
+            chat_id=post.chat_id,
+            message_id=post.message_id,
+            reply_markup=markup,
+        )
+        db_upsert_managed_post(
+            int(post.chat_id),
+            int(post.message_id),
+            kind,
+            text,
+            caption,
+            "",
+            media_file_id,
+            json.dumps(buttons, ensure_ascii=False),
+            True,
+            json.dumps(reaction_keys, ensure_ascii=False),
+        )
+    except TelegramError:
+        logger.warning(
+            "Could not apply publisher template to chat_id=%s message_id=%s",
+            post.chat_id,
+            post.message_id,
+            exc_info=True,
+        )
+
+
 async def _publish(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
     draft = _draft(context)
     if not draft["text"] and not draft["media"]:
@@ -682,6 +938,10 @@ def build_publisher_conversation() -> ConversationHandler:
             WAIT_MEDIA: [MessageHandler(owner_filter & (filters.PHOTO | filters.VIDEO), receive_media), callback],
             WAIT_BUTTON: [MessageHandler(owner_filter & filters.TEXT & ~filters.COMMAND, receive_button), callback],
             REACTION_MENU: [callback],
+            TEMPLATE_MENU: [callback],
+            TEMPLATE_EDITOR: [callback],
+            TEMPLATE_REACTIONS: [callback],
+            TEMPLATE_WAIT_LINK: [MessageHandler(owner_filter & filters.TEXT & ~filters.COMMAND, receive_template_link), callback],
         },
         fallbacks=[
             CallbackQueryHandler(_cancel_other_callback),
