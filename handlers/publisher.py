@@ -10,11 +10,8 @@ from typing import Any
 from telegram import (
     InlineKeyboardButton,
     InlineKeyboardMarkup,
-    InputMediaPhoto,
-    InputMediaVideo,
     LinkPreviewOptions,
     Message,
-    ReplyParameters,
     Update,
 )
 from telegram.constants import ChatType
@@ -405,16 +402,19 @@ async def callback_router(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
         draft["media"] = draft.get("media", [])
         await query.answer()
         context.user_data["publisher_prompt_message_id"] = query.message.message_id
-        await _safe_edit(query, "أرسل صورة أو فيديو، ويمكنك إرسال عدة ملفات. اضغط «تم حفظ المحتوى» عند الانتهاء.", InlineKeyboardMarkup([[InlineKeyboardButton("✅ تم حفظ المحتوى", callback_data="pub:media_done")], [InlineKeyboardButton("🔙 رجوع", callback_data="pub:options")]]))
+        prompt = (
+            "أرسل صورة أو فيديو واحدًا لاستبدال المحتوى الحالي."
+            if draft["media"]
+            else "أرسل صورة أو فيديو واحدًا فقط."
+        )
+        await _safe_edit(
+            query,
+            prompt,
+            InlineKeyboardMarkup(
+                [[InlineKeyboardButton("🔙 رجوع", callback_data="pub:options")]]
+            ),
+        )
         return WAIT_MEDIA
-    if data == "pub:media_done":
-        if not draft["media"]:
-            await query.answer("أرسل محتوى واحدًا على الأقل أولًا.", show_alert=True)
-            return WAIT_MEDIA
-        await query.answer("تم حفظ المحتوى.")
-        context.user_data.pop("publisher_prompt_message_id", None)
-        await _safe_edit(query, "خيارات المنشور:", _options_keyboard(draft))
-        return OPTIONS
     if data == "pub:toggle_blur":
         draft["blur"] = not draft["blur"]
         await query.answer("تم تحديث التشويش.")
@@ -535,31 +535,15 @@ async def receive_media(update: Update, context: ContextTypes.DEFAULT_TYPE) -> i
             _cancel_keyboard(),
         )
         return WAIT_MEDIA
-    draft["media"].append(item)
+    draft["media"] = [item]
     await _delete_input(message)
-    prompt_id = context.user_data.get("publisher_prompt_message_id")
-    if prompt_id and update.effective_chat:
-        try:
-            await context.bot.edit_message_text(
-                chat_id=update.effective_chat.id,
-                message_id=int(prompt_id),
-                text=f"تم حفظ {len(draft['media'])} ملف. أرسل المزيد أو اضغط «تم حفظ المحتوى».",
-                reply_markup=InlineKeyboardMarkup(
-                    [[InlineKeyboardButton("✅ تم حفظ المحتوى", callback_data="pub:media_done")]]
-                ),
-            )
-            return WAIT_MEDIA
-        except TelegramError:
-            logger.debug("Could not update media prompt", exc_info=True)
     await _show_prompt_result(
         update,
         context,
-        f"تم حفظ {len(draft['media'])} ملف. أرسل المزيد أو اضغط «تم حفظ المحتوى».",
-        InlineKeyboardMarkup(
-            [[InlineKeyboardButton("✅ تم حفظ المحتوى", callback_data="pub:media_done")]]
-        ),
+        "تم حفظ الصورة/الفيديو. يمكنك الآن تعديل الخيارات أو النشر.",
+        _options_keyboard(draft),
     )
-    return WAIT_MEDIA
+    return OPTIONS
 
 
 async def receive_button(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
@@ -600,49 +584,19 @@ async def _publish(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
         sent: Message | None = None
         media = draft["media"]
         if media:
-            if len(media) == 1:
-                item = media[0]
-                caption = draft["text"] or item["caption"]
-                kwargs = {
-                    "chat_id": chat_id,
-                    "caption": caption or None,
-                    "reply_markup": markup,
-                    "disable_notification": False,
-                    "has_spoiler": draft["blur"],
-                }
-                if item["kind"] == "photo":
-                    sent = await context.bot.send_photo(photo=item["file_id"], **kwargs)
-                else:
-                    sent = await context.bot.send_video(video=item["file_id"], **kwargs)
+            item = media[0]
+            caption = draft["text"] or item["caption"]
+            kwargs = {
+                "chat_id": chat_id,
+                "caption": caption or None,
+                "reply_markup": markup,
+                "disable_notification": False,
+                "has_spoiler": draft["blur"],
+            }
+            if item["kind"] == "photo":
+                sent = await context.bot.send_photo(photo=item["file_id"], **kwargs)
             else:
-                group = []
-                for index, item in enumerate(media):
-                    caption = draft["text"] if index == 0 else item["caption"]
-                    media_cls = InputMediaPhoto if item["kind"] == "photo" else InputMediaVideo
-                    group.append(
-                        media_cls(
-                            media=item["file_id"],
-                            caption=caption or None,
-                            has_spoiler=draft["blur"],
-                        )
-                    )
-                sent_group = await context.bot.send_media_group(chat_id=chat_id, media=group)
-                sent = sent_group[0]
-                if markup:
-                    try:
-                        sent = await context.bot.send_message(
-                            chat_id=chat_id,
-                            text="\u2063",
-                            reply_markup=markup,
-                            reply_parameters=ReplyParameters(message_id=sent.message_id),
-                        )
-                    except TelegramError:
-                        logger.warning("Could not reply to the album with its controls", exc_info=True)
-                        sent = await context.bot.send_message(
-                            chat_id=chat_id,
-                            text="\u2063",
-                            reply_markup=markup,
-                        )
+                sent = await context.bot.send_video(video=item["file_id"], **kwargs)
         else:
             sent = await context.bot.send_message(
                 chat_id=chat_id,
@@ -652,15 +606,13 @@ async def _publish(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
             )
         if sent is None:
             raise TelegramError("Telegram returned no message")
-        interactive_kind = "album_controls" if len(media) > 1 and markup else (
-            "album" if len(media) > 1 else (media[0]["kind"] if media else "text")
-        )
+        interactive_kind = media[0]["kind"] if media else "text"
         db_upsert_managed_post(
             chat_id,
             sent.message_id,
             interactive_kind,
-            "" if interactive_kind == "album_controls" else draft["text"],
-            "" if interactive_kind == "album_controls" else (media[0]["caption"] if media else ""),
+            draft["text"],
+            media[0]["caption"] if media else "",
             "",
             media[0]["file_id"] if media else "",
             buttons_json,
@@ -700,19 +652,11 @@ async def handle_post_reaction(update: Update, context: ContextTypes.DEFAULT_TYP
         await query.answer("تم تسجيل تفاعلك.")
         buttons = json.loads(record["buttons_json"] or "[]")
         markup = _keyboard_from_data(buttons, counts, configured)
-        if record["kind"] == "album":
-            await context.bot.edit_message_caption(
-                chat_id=query.message.chat.id,
-                message_id=query.message.message_id,
-                caption=(record["text"] or record["caption"] or "\u2063"),
-                reply_markup=markup,
-            )
-        else:
-            await context.bot.edit_message_reply_markup(
-                chat_id=query.message.chat.id,
-                message_id=query.message.message_id,
-                reply_markup=markup,
-            )
+        await context.bot.edit_message_reply_markup(
+            chat_id=query.message.chat.id,
+            message_id=query.message.message_id,
+            reply_markup=markup,
+        )
     except Exception:
         logger.exception("Could not process post reaction")
         await query.answer("تعذر تسجيل التفاعل.", show_alert=True)
