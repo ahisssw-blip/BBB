@@ -614,47 +614,31 @@ async def _publish(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
                 else:
                     sent = await context.bot.send_video(video=item["file_id"], **kwargs)
             else:
-                if markup:
-                    first = media[0]
-                    first_caption = draft["text"] or first["caption"]
-                    first_kwargs = {
-                        "chat_id": chat_id,
-                        "caption": first_caption or None,
-                        "reply_markup": markup,
-                        "disable_notification": False,
-                        "has_spoiler": draft["blur"],
-                    }
-                    if first["kind"] == "photo":
-                        sent = await context.bot.send_photo(photo=first["file_id"], **first_kwargs)
-                    else:
-                        sent = await context.bot.send_video(video=first["file_id"], **first_kwargs)
-                    remaining = media[1:]
-                    if remaining:
-                        group = []
-                        for item in remaining:
-                            media_cls = InputMediaPhoto if item["kind"] == "photo" else InputMediaVideo
-                            group.append(
-                                media_cls(
-                                    media=item["file_id"],
-                                    caption=item["caption"] or None,
-                                    has_spoiler=draft["blur"],
-                                )
-                            )
-                        await context.bot.send_media_group(chat_id=chat_id, media=group)
-                else:
-                    group = []
-                    for index, item in enumerate(media):
-                        caption = draft["text"] if index == 0 else item["caption"]
-                        media_cls = InputMediaPhoto if item["kind"] == "photo" else InputMediaVideo
-                        group.append(
-                            media_cls(
-                                media=item["file_id"],
-                                caption=caption or None,
-                                has_spoiler=draft["blur"],
-                            )
+                group = []
+                for index, item in enumerate(media):
+                    caption = draft["text"] if index == 0 else item["caption"]
+                    media_cls = InputMediaPhoto if item["kind"] == "photo" else InputMediaVideo
+                    group.append(
+                        media_cls(
+                            media=item["file_id"],
+                            caption=caption or None,
+                            has_spoiler=draft["blur"],
                         )
-                    sent_group = await context.bot.send_media_group(chat_id=chat_id, media=group)
-                    sent = sent_group[0]
+                    )
+                sent_group = await context.bot.send_media_group(chat_id=chat_id, media=group)
+                sent = sent_group[0]
+                if markup:
+                    try:
+                        await context.bot.edit_message_reply_markup(
+                            chat_id=chat_id,
+                            message_id=sent.message_id,
+                            reply_markup=markup,
+                        )
+                    except TelegramError:
+                        logger.warning(
+                            "Could not attach buttons to the first album message",
+                            exc_info=True,
+                        )
         else:
             sent = await context.bot.send_message(
                 chat_id=chat_id,
