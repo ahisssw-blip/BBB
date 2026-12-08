@@ -71,7 +71,6 @@ def _menu_keyboard() -> InlineKeyboardMarkup:
                 InlineKeyboardButton("➕ إضافة قناة نشر", callback_data="pub:add_channel"),
                 InlineKeyboardButton("📡 قنوات النشر", callback_data="pub:channels"),
             ],
-            [InlineKeyboardButton("📝 إنشاء منشور", callback_data="pub:new")],
             [InlineKeyboardButton("🔙 لوحة التحكم", callback_data="pub:admin_back")],
         ]
     )
@@ -97,7 +96,14 @@ def _channels_keyboard(channels: list[Any], select: bool = False) -> InlineKeybo
             label = f"{'تعطيل' if channel['enabled'] else 'تفعيل'} · {status} · {title[:30]}"
             data = f"pub:toggle:{channel['chat_id']}"
         rows.append([InlineKeyboardButton(label, callback_data=data)])
-    rows.append([InlineKeyboardButton("🔙 رجوع", callback_data="pub:back")])
+    rows.append(
+        [
+            InlineKeyboardButton(
+                "🔙 لوحة التحكم" if select else "🔙 رجوع",
+                callback_data="pub:admin_back" if select else "pub:back",
+            )
+        ]
+    )
     return InlineKeyboardMarkup(rows)
 
 
@@ -138,7 +144,7 @@ def _options_keyboard(draft: dict[str, Any]) -> InlineKeyboardMarkup:
             ],
             [InlineKeyboardButton("👁 معاينة الملخص", callback_data="pub:preview")],
             [InlineKeyboardButton("🚀 نشر المنشور", callback_data="pub:publish")],
-            [InlineKeyboardButton("🔙 اختيار قناة أخرى", callback_data="pub:back")],
+            [InlineKeyboardButton("🔙 اختيار قناة أخرى", callback_data="pub:choose_channel")],
         ]
     )
 
@@ -261,10 +267,46 @@ async def start_new_post(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
 async def _cancel(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
     context.user_data.pop("publisher_draft", None)
     context.user_data.pop("publisher_media_message_id", None)
+    context.user_data.pop("publisher_prompt_message_id", None)
     if update.callback_query:
         await update.callback_query.answer("تم الإلغاء.")
         await _safe_edit(update.callback_query, "تم إلغاء إنشاء المنشور.", _menu_keyboard())
     return MENU
+
+
+async def _delete_input(message: Message | None) -> None:
+    if message is None:
+        return
+    try:
+        await message.delete()
+    except TelegramError:
+        logger.debug("Could not delete publisher input message", exc_info=True)
+
+
+async def _show_prompt_result(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE,
+    text: str,
+    markup: InlineKeyboardMarkup,
+) -> None:
+    prompt_id = context.user_data.pop("publisher_prompt_message_id", None)
+    if prompt_id and update.effective_chat:
+        try:
+            await context.bot.edit_message_text(
+                chat_id=update.effective_chat.id,
+                message_id=int(prompt_id),
+                text=text,
+                reply_markup=markup,
+            )
+            return
+        except TelegramError:
+            logger.debug("Could not update publisher prompt", exc_info=True)
+    if update.effective_chat:
+        await context.bot.send_message(
+            chat_id=update.effective_chat.id,
+            text=text,
+            reply_markup=markup,
+        )
 
 
 async def callback_router(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
@@ -291,6 +333,11 @@ async def callback_router(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
         await query.answer()
         await _safe_edit(query, "إدارة قنوات النشر:", _menu_keyboard())
         return MENU
+    if data == "pub:choose_channel":
+        channels = _eligible_channels()
+        await query.answer()
+        await _safe_edit(query, "منشور جديد — اختر القناة المستهدفة:", _channels_keyboard(channels, True))
+        return CHOOSE_CHANNEL
     if data == "pub:new":
         return await start_new_post(update, context)
     if data == "pub:add_channel":
@@ -329,11 +376,13 @@ async def callback_router(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
         return OPTIONS
     if data == "pub:add_text":
         await query.answer()
+        context.user_data["publisher_prompt_message_id"] = query.message.message_id
         await _safe_edit(query, "أرسل نص المنشور كما تريد ظهوره تمامًا. لن أطبّق HTML أو Markdown.", _cancel_keyboard())
         return WAIT_TEXT
     if data == "pub:add_media":
         draft["media"] = draft.get("media", [])
         await query.answer()
+        context.user_data["publisher_prompt_message_id"] = query.message.message_id
         await _safe_edit(query, "أرسل صورة أو فيديو، ويمكنك إرسال عدة ملفات. اضغط «تم حفظ المحتوى» عند الانتهاء.", InlineKeyboardMarkup([[InlineKeyboardButton("✅ تم حفظ المحتوى", callback_data="pub:media_done")], [InlineKeyboardButton("🔙 رجوع", callback_data="pub:options")]]))
         return WAIT_MEDIA
     if data == "pub:media_done":
@@ -341,6 +390,7 @@ async def callback_router(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
             await query.answer("أرسل محتوى واحدًا على الأقل أولًا.", show_alert=True)
             return WAIT_MEDIA
         await query.answer("تم حفظ المحتوى.")
+        context.user_data.pop("publisher_prompt_message_id", None)
         await _safe_edit(query, "خيارات المنشور:", _options_keyboard(draft))
         return OPTIONS
     if data == "pub:toggle_blur":
@@ -379,6 +429,7 @@ async def callback_router(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
         return REACTION_MENU
     if data == "pub:add_button":
         await query.answer()
+        context.user_data["publisher_prompt_message_id"] = query.message.message_id
         await _safe_edit(query, "أرسل زر الرابط بهذه الصيغة: اسم الزر - https://example.com\nيمكن وضع عدة أزرار في الصف نفسه بفاصل ;، وكل صف في سطر. أرسل «بدون» للحذف.", _cancel_keyboard())
         return WAIT_BUTTON
     if data == "pub:preview":
@@ -415,16 +466,33 @@ async def receive_channel(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
         if not can_post:
             raise ValueError("permissions")
         db_upsert_publisher_channel(chat.id, title, chat.username or "", True, can_post, True)
-        await update.effective_message.reply_text(f"تم ربط قناة النشر: {title}", reply_markup=_menu_keyboard())
+        await _delete_input(update.effective_message)
+        await context.bot.send_message(
+            chat_id=update.effective_chat.id,
+            text=f"تم ربط قناة النشر: {title}",
+            reply_markup=_menu_keyboard(),
+        )
         return MENU
     except (TelegramError, ValueError):
-        await update.effective_message.reply_text("تعذر ربط القناة. تحقق من المعرّف وصلاحية البوت.", reply_markup=_cancel_keyboard())
+        await _delete_input(update.effective_message)
+        await context.bot.send_message(
+            chat_id=update.effective_chat.id,
+            text="تعذر ربط القناة. تحقق من المعرّف وصلاحية البوت.",
+            reply_markup=_cancel_keyboard(),
+        )
         return WAIT_CHANNEL
 
 
 async def receive_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
-    _draft(context)["text"] = update.effective_message.text or ""
-    await update.effective_message.reply_text("تم حفظ النص كما هو دون أي تنسيق.", reply_markup=_options_keyboard(_draft(context)))
+    message = update.effective_message
+    _draft(context)["text"] = message.text or ""
+    await _delete_input(message)
+    await _show_prompt_result(
+        update,
+        context,
+        "تم حفظ النص كما هو دون أي تنسيق.",
+        _options_keyboard(_draft(context)),
+    )
     return OPTIONS
 
 
@@ -437,20 +505,56 @@ async def receive_media(update: Update, context: ContextTypes.DEFAULT_TYPE) -> i
     elif message.video:
         item = {"kind": "video", "file_id": message.video.file_id, "caption": message.caption or ""}
     if not item:
-        await message.reply_text("أرسل صورة أو فيديو فقط.", reply_markup=_cancel_keyboard())
+        await _delete_input(message)
+        await _show_prompt_result(
+            update,
+            context,
+            "أرسل صورة أو فيديو فقط.",
+            _cancel_keyboard(),
+        )
         return WAIT_MEDIA
     draft["media"].append(item)
-    await message.reply_text(f"تم حفظ المحتوى رقم {len(draft['media'])}. أرسل المزيد أو اضغط الزر التالي.", reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("✅ تم حفظ المحتوى", callback_data="pub:media_done")]]))
+    await _delete_input(message)
+    prompt_id = context.user_data.get("publisher_prompt_message_id")
+    if prompt_id and update.effective_chat:
+        try:
+            await context.bot.edit_message_text(
+                chat_id=update.effective_chat.id,
+                message_id=int(prompt_id),
+                text=f"تم حفظ {len(draft['media'])} ملف. أرسل المزيد أو اضغط «تم حفظ المحتوى».",
+                reply_markup=InlineKeyboardMarkup(
+                    [[InlineKeyboardButton("✅ تم حفظ المحتوى", callback_data="pub:media_done")]]
+                ),
+            )
+            return WAIT_MEDIA
+        except TelegramError:
+            logger.debug("Could not update media prompt", exc_info=True)
+    await _show_prompt_result(
+        update,
+        context,
+        f"تم حفظ {len(draft['media'])} ملف. أرسل المزيد أو اضغط «تم حفظ المحتوى».",
+        InlineKeyboardMarkup(
+            [[InlineKeyboardButton("✅ تم حفظ المحتوى", callback_data="pub:media_done")]]
+        ),
+    )
     return WAIT_MEDIA
 
 
 async def receive_button(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    message = update.effective_message
     try:
-        _draft(context)["buttons"] = _parse_url_buttons(update.effective_message.text or "")
+        _draft(context)["buttons"] = _parse_url_buttons(message.text or "")
     except ValueError as exc:
-        await update.effective_message.reply_text(str(exc), reply_markup=_cancel_keyboard())
+        await _delete_input(message)
+        await _show_prompt_result(update, context, str(exc), _cancel_keyboard())
         return WAIT_BUTTON
-    await update.effective_message.reply_text("تم حفظ أزرار الروابط.", reply_markup=_options_keyboard(_draft(context)))
+    await _delete_input(message)
+    await _show_prompt_result(
+        update,
+        context,
+        "تم حفظ أزرار الروابط.",
+        _options_keyboard(_draft(context)),
+    )
     return OPTIONS
 
 
@@ -493,7 +597,14 @@ async def _publish(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
                 sent_group = await context.bot.send_media_group(chat_id=chat_id, media=group)
                 sent = sent_group[0]
                 if markup:
-                    sent = await context.bot.send_message(chat_id=chat_id, text="اختر إجراءً:", reply_markup=markup)
+                    try:
+                        await context.bot.edit_message_reply_markup(
+                            chat_id=chat_id,
+                            message_id=sent.message_id,
+                            reply_markup=markup,
+                        )
+                    except TelegramError:
+                        logger.warning("Could not attach buttons to the first album message", exc_info=True)
         else:
             sent = await context.bot.send_message(
                 chat_id=chat_id,
