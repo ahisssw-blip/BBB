@@ -953,7 +953,7 @@ def user_activity_linked_channels_view(user_id: int, channels: list[dict]):
         for channel in channels:
             title = channel.get("title") or channel.get("chat_id")
             status = channel.get("membership_status") or "تعذر التحقق"
-            text += f"<b>قناة {escape(str(title))}</b> — <b>{escape(str(status))}</b>\nــــ\n"
+            text += f"<b>قناة {escape(str(title))}</b> — <b>{escape(str(status))}</b>\nـــــــــــــــــــــــــــــــ\n"
     keyboard = [
         [InlineKeyboardButton("📨 كل رسائل البوت", callback_data=f"adm_activity:messages:{int(user_id)}:0")],
         [InlineKeyboardButton("📡 سجل دخول/خروج القنوات", callback_data=f"adm_activity:channels:{int(user_id)}:0")],
