@@ -871,11 +871,43 @@ def user_activity_view(user_id: int, mode: str = "summary", page: int = 0):
             text += "لا يوجد نشاط تفصيلي محفوظ بعد.\n"
         keyboard = [
             [InlineKeyboardButton("📨 كل رسائل البوت", callback_data=f"adm_activity:messages:{uid}:0")],
+            [InlineKeyboardButton("📡 القنوات المشترك بها", callback_data=f"adm_activity:current_channels:{uid}:0")],
             [InlineKeyboardButton("📡 سجل دخول/خروج القنوات", callback_data=f"adm_activity:channels:{uid}:0")],
             [InlineKeyboardButton("💬 رسائل الدعم", callback_data=f"adm_activity:support:{uid}:0")],
             [InlineKeyboardButton("💳 الدفعات والاشتراكات", callback_data=f"adm_activity:finance:{uid}:0")],
             [InlineKeyboardButton("🔎 بحث جديد", callback_data="adm_activity:search")],
             [InlineKeyboardButton("🔙 رجوع", callback_data="adm_section:users")],
+        ]
+        return text, InlineKeyboardMarkup(keyboard)
+
+    if mode == "current_channels":
+        latest = {}
+        for row in activity["membership_events"]:
+            latest.setdefault(int(row["chat_id"]), row)
+        for row in activity["channel_bans"]:
+            latest.setdefault(
+                int(row["chat_id"]),
+                {
+                    "chat_id": row["chat_id"],
+                    "chat_title": row.get("channel_title") or row.get("chat_id"),
+                    "new_status": "مسجل في سجل القنوات",
+                    "changed_at": row.get("updated_at"),
+                },
+            )
+        text = f"📡 <b>القنوات المشترك بها أو المسجلة للمستخدم</b>\nالمستخدم: <code>{uid}</code>\n\n"
+        if not latest:
+            text += "لا توجد قنوات مسجلة لهذا المستخدم بعد.\n"
+        else:
+            for row in latest.values():
+                title = row.get("chat_title") or row.get("chat_id")
+                status = row.get("new_status") or "غير معروف"
+                text += f"• <b>{escape(str(title))}</b> — {escape(str(status))}\n"
+                text += f"  آخر تحديث: {_activity_time(row.get('changed_at'))}\n"
+        keyboard = [
+            [InlineKeyboardButton("📨 كل رسائل البوت", callback_data=f"adm_activity:messages:{uid}:0")],
+            [InlineKeyboardButton("📡 سجل دخول/خروج القنوات", callback_data=f"adm_activity:channels:{uid}:0")],
+            [InlineKeyboardButton("👤 ملخص المستخدم", callback_data=f"adm_activity:summary:{uid}:0")],
+            [InlineKeyboardButton("🔙 المستخدمون والدعم", callback_data="adm_section:users")],
         ]
         return text, InlineKeyboardMarkup(keyboard)
 
@@ -1661,7 +1693,7 @@ async def handle_admin_callback(update: Update, context: ContextTypes.DEFAULT_TY
         return
     if data.startswith("adm_activity:"):
         parts = data.split(":")
-        if len(parts) == 4 and parts[1] in {"summary", "messages", "channels", "support", "finance"}:
+        if len(parts) == 4 and parts[1] in {"summary", "messages", "current_channels", "channels", "support", "finance"}:
             try:
                 target_id = int(parts[2])
                 page = max(0, int(parts[3]))
