@@ -113,6 +113,28 @@ def init_db() -> None:
                 sub_type TEXT DEFAULT '',
                 is_blocked INTEGER DEFAULT 0
             );
+            CREATE TABLE IF NOT EXISTS user_profile_history (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id INTEGER NOT NULL,
+                username TEXT NOT NULL DEFAULT '',
+                first_name TEXT NOT NULL DEFAULT '',
+                last_name TEXT NOT NULL DEFAULT '',
+                recorded_at TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_user_profile_history_user_time
+                ON user_profile_history(user_id, recorded_at DESC);
+            CREATE TABLE IF NOT EXISTS channel_membership_events (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id INTEGER NOT NULL,
+                chat_id INTEGER NOT NULL,
+                chat_title TEXT NOT NULL DEFAULT '',
+                old_status TEXT NOT NULL DEFAULT '',
+                new_status TEXT NOT NULL DEFAULT '',
+                invite_link TEXT NOT NULL DEFAULT '',
+                changed_at TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_membership_events_user_time
+                ON channel_membership_events(user_id, changed_at DESC);
             CREATE TABLE IF NOT EXISTS subscriptions (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 user_id INTEGER NOT NULL,
@@ -891,7 +913,7 @@ def db_upsert_user(user: Any) -> bool:
     now = datetime.datetime.now(datetime.timezone.utc).isoformat()
     with db_lock:
         conn = get_db()
-        existing = conn.execute("SELECT user_id FROM users WHERE user_id=?", (user.id,)).fetchone()
+        existing = conn.execute("SELECT * FROM users WHERE user_id=?", (user.id,)).fetchone()
         is_new = existing is None
         if is_new:
             conn.execute(
@@ -910,8 +932,134 @@ def db_upsert_user(user: Any) -> bool:
                 "UPDATE users SET username=?,first_name=?,last_name=?,last_seen=? WHERE user_id=?",
                 (user.username or "", user.first_name or "", user.last_name or "", now, user.id),
             )
+        current_profile = (
+            str(user.username or ""),
+            str(user.first_name or ""),
+            str(user.last_name or ""),
+        )
+        previous_profile = (
+            str(existing["username"] or ""),
+            str(existing["first_name"] or ""),
+            str(existing["last_name"] or ""),
+        ) if existing else None
+        if is_new or current_profile != previous_profile:
+            conn.execute(
+                """INSERT INTO user_profile_history
+                   (user_id,username,first_name,last_name,recorded_at)
+                   VALUES (?,?,?,?,?)""",
+                (user.id, *current_profile, now),
+            )
         conn.commit()
         return is_new
+
+
+def db_record_channel_membership_event(
+    user_id: int,
+    chat_id: int,
+    chat_title: str,
+    old_status: str,
+    new_status: str,
+    invite_link: str = "",
+) -> None:
+    """Persist every observed membership transition for later admin lookup."""
+    now = datetime.datetime.now(datetime.timezone.utc).isoformat()
+    with db_lock:
+        conn = get_db()
+        conn.execute(
+            """INSERT INTO channel_membership_events
+               (user_id,chat_id,chat_title,old_status,new_status,invite_link,changed_at)
+               VALUES (?,?,?,?,?,?,?)""",
+            (
+                int(user_id),
+                int(chat_id),
+                str(chat_title or "")[:200],
+                str(old_status or "")[:40],
+                str(new_status or "")[:40],
+                str(invite_link or "")[:500],
+                now,
+            ),
+        )
+        conn.commit()
+
+
+def db_get_user_activity(user_id: int) -> dict[str, Any] | None:
+    """Return the available stored identity, messages, support and audit activity."""
+    with db_lock:
+        conn = get_db()
+        user = conn.execute("SELECT * FROM users WHERE user_id=?", (int(user_id),)).fetchone()
+        if not user:
+            return None
+        result: dict[str, Any] = {"user": dict(user)}
+        result["profiles"] = [
+            dict(row)
+            for row in conn.execute(
+                "SELECT * FROM user_profile_history WHERE user_id=? ORDER BY recorded_at DESC LIMIT 100",
+                (int(user_id),),
+            ).fetchall()
+        ]
+        result["messages"] = [
+            dict(row)
+            for row in conn.execute(
+                "SELECT * FROM messages_log WHERE user_id=? ORDER BY id DESC LIMIT 200",
+                (int(user_id),),
+            ).fetchall()
+        ]
+        result["membership_events"] = [
+            dict(row)
+            for row in conn.execute(
+                "SELECT * FROM channel_membership_events WHERE user_id=? ORDER BY id DESC LIMIT 200",
+                (int(user_id),),
+            ).fetchall()
+        ]
+        result["channel_bans"] = [
+            dict(row)
+            for row in conn.execute(
+                """SELECT b.*,COALESCE(c.title,'') AS channel_title,c.username AS channel_username
+                   FROM channel_ban_log b LEFT JOIN linked_channels c ON c.chat_id=b.chat_id
+                   WHERE b.user_id=? ORDER BY b.updated_at DESC""",
+                (int(user_id),),
+            ).fetchall()
+        ]
+        result["subscriptions"] = [
+            dict(row)
+            for row in conn.execute(
+                "SELECT * FROM subscriptions WHERE user_id=? ORDER BY id DESC LIMIT 50",
+                (int(user_id),),
+            ).fetchall()
+        ]
+        result["payments"] = [
+            dict(row)
+            for row in conn.execute(
+                "SELECT * FROM payments WHERE user_id=? ORDER BY id DESC LIMIT 50",
+                (int(user_id),),
+            ).fetchall()
+        ]
+        result["support_messages"] = [
+            dict(row)
+            for row in conn.execute(
+                """SELECT * FROM (
+                       SELECT m.id,m.sender_id,m.sender_role,m.message,m.created_at,'conversation' AS source
+                       FROM support_conversation_messages m
+                       JOIN support_conversations c ON c.id=m.conversation_id
+                       WHERE c.user_id=?
+                       UNION ALL
+                       SELECT m.id,m.sender_id,m.sender_role,m.message,m.created_at,'ticket' AS source
+                       FROM support_ticket_messages m JOIN support_tickets t ON t.id=m.ticket_id
+                       WHERE t.user_id=?
+                   ) ORDER BY created_at DESC LIMIT 200""",
+                (int(user_id), int(user_id)),
+            ).fetchall()
+        ]
+        result["referrals"] = [
+            dict(row)
+            for row in conn.execute(
+                """SELECT * FROM referrals
+                   WHERE referrer_user_id=? OR referred_user_id=?
+                   ORDER BY id DESC LIMIT 100""",
+                (int(user_id), int(user_id)),
+            ).fetchall()
+        ]
+        return result
 
 
 def db_get_stats() -> dict[str, int]:
