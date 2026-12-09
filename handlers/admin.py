@@ -956,14 +956,14 @@ def user_activity_linked_channels_view(user_id: int, channels: list[dict]):
             ("الــقــنــوات الــمــحــظــور مــنــهــا:", "محظور"),
         )
         for heading, expected_status in sections:
-            text += f"\nـــــــــــــــــــــــ\n\n<b>◉ {heading}</b>\n"
+            text += f"\nـــــــــــــــــــــــــــــــــــــــــــ\n\n<b>◉ {heading}</b>\n\n"
             matching = [
                 channel
                 for channel in channels
                 if str(channel.get("membership_status") or "") == expected_status
             ]
             if not matching:
-                text += "لا توجد\n\n"
+                text += "لا توجد\n\n◉"
                 continue
             for channel in matching:
                 title = channel.get("title") or channel.get("chat_id")
