@@ -953,9 +953,7 @@ def user_activity_linked_channels_view(user_id: int, channels: list[dict]):
         for channel in channels:
             title = channel.get("title") or channel.get("chat_id")
             status = channel.get("membership_status") or "تعذر التحقق"
-            text += f"• <b>{escape(str(title))}</b>\n"
-            text += f"  الحالة الحالية: <b>{escape(str(status))}</b>\n"
-            text += f"  ID القناة: <code>{int(channel['chat_id'])}</code>\n\n"
+            text += f"<b>{escape(str(title))}</b> — <b>{escape(str(status))}</b>\n\n"
     keyboard = [
         [InlineKeyboardButton("📨 كل رسائل البوت", callback_data=f"adm_activity:messages:{int(user_id)}:0")],
         [InlineKeyboardButton("📡 سجل دخول/خروج القنوات", callback_data=f"adm_activity:channels:{int(user_id)}:0")],
@@ -1735,8 +1733,10 @@ async def handle_admin_callback(update: Update, context: ContextTypes.DEFAULT_TY
                         )
                         status = str(getattr(member, "status", ""))
                         is_member = status in {"member", "administrator", "creator", "restricted"}
-                        item["membership_status"] = "مشترك" if is_member else "غير مشترك"
-                        item["membership_status"] += f" ({status})" if status else ""
+                        if status == "kicked":
+                            item["membership_status"] = "محظور"
+                        else:
+                            item["membership_status"] = "مشترك" if is_member else "غير مشترك"
                     except TelegramError:
                         item["membership_status"] = "تعذر التحقق من Telegram"
                     live_channels.append(item)
