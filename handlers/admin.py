@@ -66,6 +66,7 @@ from database import (
     db_get_user_activity,
     db_create_gift_code,
     db_list_gift_requests,
+    db_list_gift_code_history,
     db_count_gift_requests,
     db_decide_gift_request,
 )
@@ -1329,9 +1330,45 @@ def gift_requests_view() -> tuple[str, InlineKeyboardMarkup]:
     text = "🎁 <b>طلبات أكواد الاشتراك الهدية</b>\n\n" + ("\n\n────────────\n\n".join(cards) if cards else "لا توجد طلبات معلقة.")
     rows.extend([
         [InlineKeyboardButton("➕ إنشاء كود جديد", callback_data="adm_gift:create")],
+        [InlineKeyboardButton("📚 سجل الأكواد والمستخدمين", callback_data="adm_gift:history")],
         [InlineKeyboardButton("🔙 إدارة الاشتراكات", callback_data="adm_sub:list:active:0")],
     ])
     return text, InlineKeyboardMarkup(rows)
+
+
+def gift_codes_history_view() -> tuple[str, InlineKeyboardMarkup]:
+    cards = []
+    for item in db_list_gift_code_history():
+        code = item["code"]
+        requests = item["requests"]
+        lines = [
+            f"🎟 <b>{escape(str(code['code']))}</b>",
+            f"المدة: {int(code['duration_days'])} يوم | الاستخدام: {int(code['used_count'])}/{int(code['max_uses'])}",
+            f"الحالة: {escape(str(code['status']))}",
+        ]
+        if requests:
+            lines.append("المستخدمون الذين دخلوا الكود:")
+            for request in requests:
+                name = " ".join(
+                    value for value in (request.get("first_name"), request.get("last_name")) if value
+                ) or "بدون اسم"
+                username = f" @{request['username']}" if request.get("username") else ""
+                status = {"pending": "معلق", "approved": "مقبول", "rejected": "مرفوض"}.get(
+                    str(request["status"]), str(request["status"])
+                )
+                lines.append(
+                    f"• <code>{int(request['user_id'])}</code> — {escape(name)}{escape(username)} — {status}"
+                )
+        else:
+            lines.append("لم يستخدمه أحد بعد.")
+        cards.append("\n".join(lines))
+    text = "🎟 <b>سجل أكواد الاشتراك الهدية</b>\n\n"
+    text += "\n\n────────────\n\n".join(cards) if cards else "لا توجد أكواد منشأة بعد."
+    return text, InlineKeyboardMarkup([
+        [InlineKeyboardButton("⏳ الطلبات المعلقة", callback_data="adm_gift:list")],
+        [InlineKeyboardButton("➕ إنشاء كود جديد", callback_data="adm_gift:create")],
+        [InlineKeyboardButton("🔙 إدارة الاشتراكات", callback_data="adm_sub:list:active:0")],
+    ])
 
 
 async def handle_gift_admin_input(update: Update, context: ContextTypes.DEFAULT_TYPE, text: str) -> bool:
@@ -2079,6 +2116,10 @@ async def handle_admin_callback(update: Update, context: ContextTypes.DEFAULT_TY
         actor_id = update.effective_user.id
         if action == "list":
             text, keyboard = gift_requests_view()
+            await query.edit_message_text(text, reply_markup=keyboard, parse_mode=ParseMode.HTML)
+            return
+        if action == "history":
+            text, keyboard = gift_codes_history_view()
             await query.edit_message_text(text, reply_markup=keyboard, parse_mode=ParseMode.HTML)
             return
         if action == "create":
