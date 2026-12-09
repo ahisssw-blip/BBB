@@ -956,7 +956,7 @@ def user_activity_linked_channels_view(user_id: int, channels: list[dict]):
             ("الــقــنــوات الــمــحــظــور مــنــهــا:", "محظور"),
         )
         for heading, expected_status in sections:
-            text += f"\n\n<b>◉ {heading}</b>\nـــــــــــــــــــــــ\n\n"
+            text += f"\nـــــــــــــــــــــــ\n\n<b>◉ {heading}</b>\n"
             matching = [
                 channel
                 for channel in channels
