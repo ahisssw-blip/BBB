@@ -1336,8 +1336,12 @@ async def expire_due_offer_claims_job(context: ContextTypes.DEFAULT_TYPE) -> Non
             # database layer; leave the claims untouched and retry next interval.
             logger.warning("Offer expiration deferred because SQLite is busy: %s", exc)
             return
+        # Expiry is best-effort background maintenance. Do not propagate a
+        # schema/I/O error into the global update error handler: that would send
+        # an admin alert every interval and make maintenance failure look like
+        # a user-request failure. The next run will retry it.
         logger.exception("SQLite OperationalError while expiring due offer claims")
-        raise
+        return
     for claim in expired_claims:
         chat_id = claim.get("view_chat_id") or claim.get("user_id")
         message_id = claim.get("view_message_id")
