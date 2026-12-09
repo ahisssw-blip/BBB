@@ -223,6 +223,7 @@ async def cancel_pending_admin_action(
 
 async def show_private_sub_menu(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """قائمة الاشتراك بالقنوات الخاصة مع أزرار الدفع"""
+    context.user_data.pop("gift_waiting_code", None)
     sub = SUBS.get("VIP", {})
     price_usd = sub.get("price_usd", 50)
     label = sub.get("label", "👑 اشتراك VIP المميز 👑")
@@ -837,6 +838,7 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
         db_clear_support_input_mode("user", user.id)
         context.user_data["waiting_code"] = False
+        context.user_data.pop("gift_waiting_code", None)
         for key in (
             "temporary_payment_token",
             "pay_method",
@@ -850,6 +852,7 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await show_main_menu(update, context)
 
     elif data == "private_sub":
+        context.user_data.pop("gift_waiting_code", None)
         await show_private_sub_menu(update, context)
 
     elif data == "gift_code":
@@ -1291,24 +1294,33 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if user.id not in ADMIN_IDS and context.user_data.get("gift_waiting_code"):
         context.user_data.pop("gift_waiting_code", None)
         status, _details = db_redeem_gift_code(text.strip(), user.id)
+        gift_result_keyboard = InlineKeyboardMarkup([
+            [InlineKeyboardButton("🔁 إدخال كود آخر", callback_data="gift_code")],
+            [InlineKeyboardButton("🔙 رجوع", callback_data="private_sub")],
+        ])
         if status == "invalid":
-            await update.message.reply_text("❌ كود الاشتراك خاطئ.")
+            await update.message.reply_text(
+                "❌ كود الاشتراك خاطئ. أعد الإدخال.", reply_markup=gift_result_keyboard
+            )
         elif status == "full":
-            await update.message.reply_text("❌ تم استخدام هذا الكود من قبل العدد المحدد من الأشخاص.")
+            await update.message.reply_text(
+                "❌ تم استخدام هذا الكود من قبل العدد المحدد من الأشخاص. أعد إدخال كود آخر.",
+                reply_markup=gift_result_keyboard,
+            )
         elif status == "already_used":
-            await update.message.reply_text("ℹ️ لقد استخدمت هذا الكود من قبل، وطلبك مسجل لدى الإدارة.")
+            await update.message.reply_text(
+                "ℹ️ لقد استخدمت هذا الكود من قبل، وطلبك مسجل لدى الإدارة.",
+                reply_markup=InlineKeyboardMarkup(
+                    [[InlineKeyboardButton("🔙 رجوع", callback_data="private_sub")]]
+                ),
+            )
         else:
-            await update.message.reply_text("✅ الكود مقبول، تم استلام طلبك وسيتم معالجة الاشتراك وتفعيله من قبل الإدارة.")
-            for admin_id in ADMIN_IDS:
-                try:
-                    await context.bot.send_message(
-                        int(admin_id),
-                        f"🎁 طلب اشتراك هدية جديد من المستخدم <code>{user.id}</code>.",
-                        parse_mode=ParseMode.HTML,
-                        reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("فتح طلبات الأكواد", callback_data="adm_gift:list")]]),
-                    )
-                except TelegramError:
-                    logger.info("Could not notify admin about gift request", exc_info=True)
+            await update.message.reply_text(
+                "✅ الكود مقبول، تم استلام طلبك وسيتم معالجة الاشتراك وتفعيله من قبل الإدارة.",
+                reply_markup=InlineKeyboardMarkup(
+                    [[InlineKeyboardButton("🔙 رجوع", callback_data="private_sub")]]
+                ),
+            )
         return
 
     if user.id not in ADMIN_IDS and await offer_user_receipt_input(update, context):
