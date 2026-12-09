@@ -18,6 +18,7 @@ from telegram.error import BadRequest, Forbidden, TelegramError, TimedOut
 from telegram.ext import ContextTypes
 
 from config import ADMIN_IDS
+from handlers.common import send_phone_confirmation
 from database import (
     OFFER_PAYMENT_METHODS,
     MAX_TXID_LENGTH,
@@ -1283,6 +1284,15 @@ async def _notify_user_offer_decision(
             reply_markup=keyboard,
             disable_web_page_preview=True,
         )
+        if approved:
+            try:
+                await send_phone_confirmation(context.bot, int(payment["user_id"]))
+            except TelegramError:
+                logger.warning(
+                    "Could not request phone for approved offer user %s",
+                    payment["user_id"],
+                    exc_info=True,
+                )
         if approved and acceptance_type != "partial":
             claim = db_get_offer_claim(int(payment["claim_id"]), int(payment["user_id"]))
             if claim and claim.get("view_message_id"):
