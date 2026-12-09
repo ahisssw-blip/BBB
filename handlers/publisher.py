@@ -78,7 +78,6 @@ def _menu_keyboard() -> InlineKeyboardMarkup:
                 InlineKeyboardButton("📡 قنوات النشر", callback_data="pub:channels"),
             ],
             [InlineKeyboardButton("🧩 قوالب النشر لكل قناة", callback_data="pub:templates")],
-            [InlineKeyboardButton("✏️ تعديل منشور", callback_data="pub:edit_post")],
             [InlineKeyboardButton("🔙 لوحة التحكم", callback_data="pub:admin_back")],
         ]
     )
@@ -89,7 +88,6 @@ def _post_publish_keyboard() -> InlineKeyboardMarkup:
         [
             [InlineKeyboardButton("📝 اختيار قناة لمنشور جديد", callback_data="pub:after_new")],
             [InlineKeyboardButton("🧩 قوالب النشر لكل قناة", callback_data="pub:templates")],
-            [InlineKeyboardButton("✏️ تعديل منشور", callback_data="pub:edit_post")],
             [InlineKeyboardButton("🔙 العودة إلى لوحة التحكم", callback_data="pub:after_admin")],
         ]
     )
@@ -117,6 +115,7 @@ def _channels_keyboard(channels: list[Any], select: bool = False) -> InlineKeybo
         rows.append([InlineKeyboardButton(label, callback_data=data)])
     if select:
         rows.append([InlineKeyboardButton("🧩 قوالب النشر لكل قناة", callback_data="pub:templates")])
+        rows.append([InlineKeyboardButton("✏️ تعديل منشور", callback_data="pub:edit_post")])
     rows.append(
         [
             InlineKeyboardButton(
@@ -181,7 +180,7 @@ def _template_channels_keyboard() -> InlineKeyboardMarkup:
                 )
             ]
         )
-    rows.append([InlineKeyboardButton("🔙 إدارة قنوات النشر", callback_data="pub:templates_back")])
+    rows.append([InlineKeyboardButton("🔙 صفحة إنشاء منشور", callback_data="pub:create_post_page")])
     return InlineKeyboardMarkup(rows)
 
 
@@ -555,11 +554,23 @@ async def callback_router(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
         await query.answer()
         await _safe_edit(query, "اختر القناة التي تريد تعديل قالبها:", _template_channels_keyboard())
         return TEMPLATE_MENU
-    if data == "pub:templates_back":
+    if data == "pub:create_post_page":
         context.user_data.pop("publisher_template_draft", None)
+        channels = _eligible_channels()
         await query.answer()
-        await _safe_edit(query, "إدارة قنوات النشر:", _menu_keyboard())
-        return MENU
+        if not channels:
+            await _safe_edit(
+                query,
+                "لا توجد قناة نشر مفعّلة. أضف قناة أولًا من إدارة قنوات النشر.",
+                _menu_keyboard(),
+            )
+            return MENU
+        await _safe_edit(
+            query,
+            "منشور جديد — اختر القناة المستهدفة:",
+            _channels_keyboard(channels, True),
+        )
+        return CHOOSE_CHANNEL
     if data == "pub:template_editor":
         template = _template(context)
         await query.answer()
