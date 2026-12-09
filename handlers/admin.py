@@ -68,6 +68,7 @@ from database import (
     db_get_user_activity,
     db_create_gift_code,
     db_list_gift_requests,
+    db_count_gift_requests,
     db_decide_gift_request,
 )
 from handlers.payment import (
@@ -703,12 +704,14 @@ def _operations_view():
     pending_subscriptions = db_count_subscriptions(status="pending")
     pending_support = db_count_admin_support_notifications()
     pending_offers = db_count_pending_offer_payments()
+    pending_gifts = db_count_gift_requests("pending")
     text = (
         "🧭 <b>مركز العمليات</b>\n\n"
         f"💳 مدفوعات تحتاج مراجعة: <b>{pending_payments}</b>\n"
         f"👥 اشتراكات قيد المعالجة: <b>{pending_subscriptions}</b>\n"
         f"💬 إشعارات دعم غير مقروءة: <b>{pending_support}</b>\n"
         f"🧾 دفعات عروض تنتظر المراجعة: <b>{pending_offers}</b>\n"
+        f"🎁 طلبات أكواد الهدية: <b>{pending_gifts}</b>\n"
         "هذه الشاشة للمتابعة فقط؛ لا تُنفّذ قرارات تلقائية ولا تغيّر السياسات."
     )
     markup = InlineKeyboardMarkup(
@@ -720,6 +723,7 @@ def _operations_view():
                 )
             ],
             [InlineKeyboardButton("🧾 مراجعة دفعات العروض", callback_data="offer_admin:home")],
+            [InlineKeyboardButton(f"🎁 مراجعة طلبات الأكواد ({pending_gifts})", callback_data="adm_gift:list")],
             [InlineKeyboardButton("🧾 سجل التدقيق", callback_data="adm_audit:0")],
             [InlineKeyboardButton("🔄 تحديث", callback_data="adm_operations")],
             [InlineKeyboardButton("🔙 لوحة الإدارة", callback_data="adm_main")],
