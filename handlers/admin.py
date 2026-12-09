@@ -956,7 +956,7 @@ def user_activity_linked_channels_view(user_id: int, channels: list[dict]):
             ("الــقــنــوات الــمــحــظــور مــنــهــا", "محظور"),
         )
         for heading, expected_status in sections:
-            text += f"<b>{heading}</b>ـــــــــــــــــــــــ\n"
+            text += f"\n\n<b>◉ {heading}</b>\nـــــــــــــــــــــــ\n\n"
             matching = [
                 channel
                 for channel in channels
@@ -967,7 +967,7 @@ def user_activity_linked_channels_view(user_id: int, channels: list[dict]):
                 continue
             for channel in matching:
                 title = channel.get("title") or channel.get("chat_id")
-                text += f"◉ قناة {escape(str(title))}\n"
+                text += f"قناة {escape(str(title))}\n"
     keyboard = [
         [InlineKeyboardButton("📨 كل رسائل البوت", callback_data=f"adm_activity:messages:{int(user_id)}:0")],
         [InlineKeyboardButton("📡 سجل دخول/خروج القنوات", callback_data=f"adm_activity:channels:{int(user_id)}:0")],
