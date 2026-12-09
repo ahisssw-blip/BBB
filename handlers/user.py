@@ -29,6 +29,10 @@ from database import (
     db_find_user_id_by_username,
     db_get_variable_payment_details,
     db_get_subscription_status,
+    db_redeem_gift_code,
+    db_save_user_phone,
+    db_has_approved_gift_request,
+    db_record_gift_phone,
 )
 from handlers.admin import (
     handle_admin_callback,
@@ -38,6 +42,7 @@ from handlers.admin import (
     handle_payment_rejection_input,
     handle_partial_payment_acceptance_input,
     handle_subscription_admin_input,
+    handle_gift_admin_input,
     user_activity_view,
 )
 from database import db_get_user_for_ban
@@ -230,6 +235,7 @@ async def show_private_sub_menu(update: Update, context: ContextTypes.DEFAULT_TY
                     style="danger",
                 )
             ],
+            [InlineKeyboardButton("🎁 إدخال كود اشتراك هدية", callback_data="gift_code")],
             [InlineKeyboardButton("🪙  الدفع عن طريق USDT  🪙", callback_data="meth_usdt", style="success",)],
             [InlineKeyboardButton("📝  الــتــفــاصــيــل  📝", callback_data="sub_details", style="primary",)],
             [
@@ -776,7 +782,7 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         except BadRequest:
             logger.info("Could not acknowledge callback without an effective user")
         return
-    if user.id in ADMIN_IDS and not data.startswith("bcast:"):
+    if user.id in ADMIN_IDS and not data.startswith(("bcast:", "adm_gift:")):
         context.user_data.pop("admin_action", None)
         context.user_data.pop("payment_rejection", None)
         context.user_data.pop("broadcast_temp_minutes", None)
@@ -789,7 +795,7 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     context.user_data.pop("temporary_payment_token", None)
     context.user_data.pop("pay_method", None)
     context.user_data.pop("sub_type", None)
-    if not (user.id in ADMIN_IDS and data.startswith("bcast:")):
+    if not (user.id in ADMIN_IDS and data.startswith(("bcast:", "adm_gift:"))):
         context.user_data.pop("admin_action", None)
     if is_user_banned(user.id):
         await _safe_query_answer(query, "عذراً .. حاول في وقت آخر.", show_alert=True)
@@ -845,6 +851,13 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     elif data == "private_sub":
         await show_private_sub_menu(update, context)
+
+    elif data == "gift_code":
+        context.user_data["gift_waiting_code"] = True
+        await query.edit_message_text(
+            "🎁 أرسل كود الاشتراك الهدية الآن.",
+            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔙 رجوع", callback_data="private_sub")]]),
+        )
 
     elif data == "subscription_status":
         await show_subscription_status(update, context)
@@ -1154,6 +1167,16 @@ def resolve_admin_target_id(message, text: str) -> int | None:
 async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user = update.effective_user
     text = update.message.text or update.message.caption or ""
+    contact = getattr(update.message, "contact", None)
+    if contact and (context.user_data.get("gift_waiting_phone") or db_has_approved_gift_request(user.id)):
+        if int(contact.user_id or user.id) != int(user.id):
+            await update.message.reply_text("يرجى استخدام زر مشاركة رقم هاتفك أنت.")
+            return
+        db_save_user_phone(user.id, contact.phone_number)
+        db_record_gift_phone(user.id, contact.phone_number)
+        context.user_data.pop("gift_waiting_phone", None)
+        await update.message.reply_text("✅ تم استلام رقم هاتفك، وسيتم التواصل معك قريبًا.", reply_markup=None)
+        return
     if not isinstance(text, str):
         text = ""
     if (
@@ -1225,6 +1248,9 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if user.id in ADMIN_IDS and await handle_referral_admin_input(update, context, text):
         return
 
+    if user.id in ADMIN_IDS and await handle_gift_admin_input(update, context, text):
+        return
+
     if user.id in ADMIN_IDS and await handle_subscription_admin_input(update, context, text):
         return
 
@@ -1261,6 +1287,29 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     if user.id not in ADMIN_IDS:
         restore_temporary_payment_session(context, user.id)
+
+    if user.id not in ADMIN_IDS and context.user_data.get("gift_waiting_code"):
+        context.user_data.pop("gift_waiting_code", None)
+        status, _details = db_redeem_gift_code(text.strip(), user.id)
+        if status == "invalid":
+            await update.message.reply_text("❌ كود الاشتراك خاطئ.")
+        elif status == "full":
+            await update.message.reply_text("❌ تم استخدام هذا الكود من قبل العدد المحدد من الأشخاص.")
+        elif status == "already_used":
+            await update.message.reply_text("ℹ️ لقد استخدمت هذا الكود من قبل، وطلبك مسجل لدى الإدارة.")
+        else:
+            await update.message.reply_text("✅ الكود مقبول، تم استلام طلبك وسيتم معالجة الاشتراك وتفعيله من قبل الإدارة.")
+            for admin_id in ADMIN_IDS:
+                try:
+                    await context.bot.send_message(
+                        int(admin_id),
+                        f"🎁 طلب اشتراك هدية جديد من المستخدم <code>{user.id}</code>.",
+                        parse_mode=ParseMode.HTML,
+                        reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("فتح طلبات الأكواد", callback_data="adm_gift:list")]]),
+                    )
+                except TelegramError:
+                    logger.info("Could not notify admin about gift request", exc_info=True)
+        return
 
     if user.id not in ADMIN_IDS and await offer_user_receipt_input(update, context):
         return
