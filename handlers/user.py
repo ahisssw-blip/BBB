@@ -241,9 +241,9 @@ async def show_private_sub_menu(update: Update, context: ContextTypes.DEFAULT_TY
                     style="danger",
                 )
             ],
-            [InlineKeyboardButton("🎁 إدخال كود اشتراك هدية", callback_data="gift_code")],
+            [InlineKeyboardButton("🎁 إدخال كود اشتراك هدية", callback_data="gift_code", style="primary",)],
             [InlineKeyboardButton("🪙  الدفع عن طريق USDT  🪙", callback_data="meth_usdt", style="success",)],
-            [InlineKeyboardButton("📝  الــتــفــاصــيــل  📝", callback_data="sub_details", style="primary",)],
+            [InlineKeyboardButton("📝  الــتــفــاصــيــل  📝", callback_data="sub_details")],
             [
                 InlineKeyboardButton(
                     "💬  تواصل معنا لأي طريقة دفع أخرى  💬", callback_data="support:private"
