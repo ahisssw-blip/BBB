@@ -58,6 +58,7 @@ from database import (
     db_count_admin_support_notifications,
     db_count_pending_offer_payments,
     db_list_admin_audit,
+    db_get_user_activity,
 )
 from handlers.payment import (
     GATEWAY_NAMES,
@@ -756,6 +757,7 @@ def _admin_section_view(section: str, user_id: int):
             "👥 المستخدمون والدعم",
             "الدعم ومتابعة المستخدمين:",
             [
+                ("🔎 البحث عن نشاط مستخدم", "adm_activity:search"),
                 ("👥 إدارة الاشتراكات", "adm_sub:list:active:0"),
                 ("📬 محادثات الدعم", "adm_conversations:0"),
                 ("📥 الرسائل المراقبة", "adm_monitored:0"),
@@ -796,6 +798,115 @@ def _admin_section_view(section: str, user_id: int):
         rows.append([InlineKeyboardButton("إدارة القنوات والصلاحيات", callback_data="pub:menu")])
     rows.append([InlineKeyboardButton("🔙 رجوع", callback_data="adm_back")])
     return f"{title}\n\n{description}", InlineKeyboardMarkup(rows)
+
+
+def _activity_time(value: str) -> str:
+    return escape(str(value or "غير معروف")[:19].replace("T", " "))
+
+
+def _activity_identity(activity: dict) -> str:
+    user = activity["user"]
+    name = " ".join(str(item or "") for item in (user.get("first_name"), user.get("last_name"))).strip()
+    username = f"@{user['username']}" if user.get("username") else "بدون يوزرنيم"
+    profiles = []
+    for row in activity.get("profiles", []):
+        value = " ".join(
+            part for part in (row.get("first_name"), row.get("last_name")) if part
+        ).strip()
+        if value and value not in profiles:
+            profiles.append(value)
+    names = "، ".join(profiles[:12]) or name or "بدون اسم مسجل"
+    return (
+        f"👤 <b>نشاط المستخدم</b>\n\n"
+        f"الاسم الحالي: <b>{escape(name or 'بدون اسم')}</b>\n"
+        f"الأسماء المسجلة: <b>{escape(names)}</b>\n"
+        f"اليوزرنيم الحالي: <b>{escape(username)}</b>\n"
+        f"ID: <code>{int(user['user_id'])}</code>\n"
+        f"تاريخ الانضمام للبوت: <b>{_activity_time(user.get('join_date'))}</b>\n"
+        f"آخر نشاط مسجل: <b>{_activity_time(user.get('last_seen'))}</b>\n"
+        f"حالة البوت: <b>{'محظور' if user.get('is_banned') else 'غير محظور'}</b>\n"
+    )
+
+
+def user_activity_view(user_id: int, mode: str = "summary", page: int = 0):
+    activity = db_get_user_activity(int(user_id))
+    if not activity:
+        return "المستخدم غير موجود في قاعدة بيانات البوت.", InlineKeyboardMarkup(
+            [[InlineKeyboardButton("🔎 بحث جديد", callback_data="adm_activity:search")],
+             [InlineKeyboardButton("🔙 رجوع", callback_data="adm_section:users")]]
+        )
+    user = activity["user"]
+    uid = int(user["user_id"])
+    if mode == "summary":
+        text = _activity_identity(activity)
+        text += (
+            f"\n📨 رسائل المستخدم المسجلة: <b>{len(activity['messages'])}</b>\n"
+            f"💬 رسائل الدعم: <b>{len(activity['support_messages'])}</b>\n"
+            f"📡 أحداث القنوات: <b>{len(activity['membership_events'])}</b>\n"
+            f"💳 الدفعات: <b>{len(activity['payments'])}</b>\n"
+            f"📋 الاشتراكات: <b>{len(activity['subscriptions'])}</b>\n"
+            f"🎁 الإحالات: <b>{len(activity['referrals'])}</b>\n"
+        )
+        text += "\n<b>القنوات المرتبطة:</b>\n"
+        latest = {}
+        for row in activity["membership_events"]:
+            latest.setdefault(int(row["chat_id"]), row)
+        if latest:
+            for row in latest.values():
+                title = row.get("chat_title") or row.get("chat_id")
+                text += f"• {escape(str(title))}: {escape(str(row.get('new_status') or 'غير معروف'))}\n"
+        else:
+            text += "لا توجد أحداث عضوية مسجلة بعد.\n"
+        text += "\n<b>آخر النشاط:</b>\n"
+        timeline = []
+        for row in activity["messages"][:8]:
+            timeline.append((str(row.get("created_at") or ""), f"📨 {_activity_time(row.get('created_at'))} — {escape(str(row.get('message') or '')[:160])}"))
+        for row in activity["support_messages"][:8]:
+            timeline.append((str(row.get("created_at") or ""), f"💬 {_activity_time(row.get('created_at'))} — دعم: {escape(str(row.get('message') or '')[:160])}"))
+        for row in activity["membership_events"][:8]:
+            timeline.append((str(row.get("changed_at") or ""), f"📡 {_activity_time(row.get('changed_at'))} — {escape(str(row.get('chat_title') or row.get('chat_id')))}: {escape(str(row.get('new_status') or ''))}"))
+        for _, line in sorted(timeline, reverse=True)[:10]:
+            text += line + "\n"
+        if not timeline:
+            text += "لا يوجد نشاط تفصيلي محفوظ بعد.\n"
+        keyboard = [
+            [InlineKeyboardButton("📨 كل رسائل البوت", callback_data=f"adm_activity:messages:{uid}:0")],
+            [InlineKeyboardButton("📡 سجل دخول/خروج القنوات", callback_data=f"adm_activity:channels:{uid}:0")],
+            [InlineKeyboardButton("💬 رسائل الدعم", callback_data=f"adm_activity:support:{uid}:0")],
+            [InlineKeyboardButton("💳 الدفعات والاشتراكات", callback_data=f"adm_activity:finance:{uid}:0")],
+            [InlineKeyboardButton("🔎 بحث جديد", callback_data="adm_activity:search")],
+            [InlineKeyboardButton("🔙 رجوع", callback_data="adm_section:users")],
+        ]
+        return text, InlineKeyboardMarkup(keyboard)
+
+    collections = {
+        "messages": ("📨 رسائل المستخدم على البوت", activity["messages"], "created_at", "message"),
+        "support": ("💬 رسائل الدعم", activity["support_messages"], "created_at", "message"),
+        "channels": ("📡 سجل القنوات", activity["membership_events"], "changed_at", "new_status"),
+        "finance": ("💳 الدفعات والاشتراكات", activity["payments"] + activity["subscriptions"], "created_at", "status"),
+    }
+    title, rows, time_key, value_key = collections.get(mode, collections["messages"])
+    page_size = 8
+    page_count = max(1, (len(rows) + page_size - 1) // page_size)
+    page = max(0, min(int(page), page_count - 1))
+    selected = rows[page * page_size : (page + 1) * page_size]
+    text = f"{title}\nالمستخدم: <code>{uid}</code>\nالصفحة {page + 1}/{page_count}\n\n"
+    for row in selected:
+        extra = row.get(value_key) or row.get("detail") or row.get("chat_title") or ""
+        text += f"• {_activity_time(row.get(time_key))} — {escape(str(extra)[:500])}\n"
+    if not selected:
+        text += "لا توجد بيانات محفوظة.\n"
+    nav = []
+    if page:
+        nav.append(InlineKeyboardButton("⬅️ السابق", callback_data=f"adm_activity:{mode}:{uid}:{page - 1}"))
+    if page + 1 < page_count:
+        nav.append(InlineKeyboardButton("التالي ➡️", callback_data=f"adm_activity:{mode}:{uid}:{page + 1}"))
+    keyboard = [nav] if nav else []
+    keyboard += [
+        [InlineKeyboardButton("👤 ملخص المستخدم", callback_data=f"adm_activity:summary:{uid}:0")],
+        [InlineKeyboardButton("🔙 المستخدمون والدعم", callback_data="adm_section:users")],
+    ]
+    return text, InlineKeyboardMarkup(keyboard)
 
 
 async def send_admin_panel_as_new_message(message, user_id: int) -> None:
@@ -1538,6 +1649,29 @@ async def handle_admin_callback(update: Update, context: ContextTypes.DEFAULT_TY
         logger.warning("Rejected admin callback from user_id=%s", update.effective_user.id)
         return
     message = query.message
+    if data == "adm_activity:search":
+        context.user_data["admin_action"] = "user_activity_search"
+        await query.answer()
+        await query.edit_message_text(
+            "🔎 أرسل ID المستخدم أو @username للبحث عن نشاطه الكامل.",
+            reply_markup=InlineKeyboardMarkup(
+                [[InlineKeyboardButton("🔙 رجوع", callback_data="adm_section:users")]]
+            ),
+        )
+        return
+    if data.startswith("adm_activity:"):
+        parts = data.split(":")
+        if len(parts) == 4 and parts[1] in {"summary", "messages", "channels", "support", "finance"}:
+            try:
+                target_id = int(parts[2])
+                page = max(0, int(parts[3]))
+            except ValueError:
+                await query.answer("بيانات البحث غير صالحة.", show_alert=True)
+                return
+            text, markup = user_activity_view(target_id, parts[1], page)
+            await query.answer()
+            await query.edit_message_text(text, reply_markup=markup, parse_mode=ParseMode.HTML)
+            return
     if data == "adm_operations":
         text, markup = _operations_view()
         await query.answer("✅ تم تحديث المؤشرات.")
