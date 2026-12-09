@@ -950,6 +950,13 @@ def user_activity_linked_channels_view(user_id: int, channels: list[dict]):
     if not channels:
         text += "لا توجد قنوات مرتبطة في إعدادات حظر القنوات.\n"
     else:
+        status_order = {"مشترك": 0, "غير مشترك": 1, "محظور": 2}
+        ordered_channels = sorted(
+            channels,
+            key=lambda channel: status_order.get(
+                str(channel.get("membership_status") or "تعذر التحقق"), 3
+            ),
+        )
         for channel in channels:
             title = channel.get("title") or channel.get("chat_id")
             status = channel.get("membership_status") or "تعذر التحقق"
