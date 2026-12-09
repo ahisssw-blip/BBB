@@ -89,6 +89,13 @@ __all__ = [
 _TOKEN_PATTERN = re.compile(r"\bbot\d+:[A-Za-z0-9_-]{20,}\b")
 
 
+def _safe_sqlite_message(error: sqlite3.Error) -> str:
+    """Return a compact SQLite message without secrets or multiline traces."""
+    message = " ".join(str(error).split())
+    message = _TOKEN_PATTERN.sub("[TELEGRAM_TOKEN_REDACTED]", message)
+    return message[:300] or "(بدون تفاصيل نصية)"
+
+
 class SecretRedactingFormatter(logging.Formatter):
     def format(self, record):
         safe_record = copy(record)
@@ -105,7 +112,14 @@ class SecretRedactingFormatter(logging.Formatter):
             }
         if safe_record.exc_info:
             exception_name = type(safe_record.exc_info[1]).__name__
-            safe_record.msg = f"{safe_record.getMessage()} [exception={exception_name}]"
+            exception = safe_record.exc_info[1]
+            if isinstance(exception, sqlite3.Error):
+                safe_record.msg = (
+                    f"{safe_record.getMessage()} [exception={exception_name} "
+                    f"sqlite_message={_safe_sqlite_message(exception)}]"
+                )
+            else:
+                safe_record.msg = f"{safe_record.getMessage()} [exception={exception_name}]"
             safe_record.args = ()
             safe_record.exc_info = None
             safe_record.exc_text = None
@@ -265,12 +279,17 @@ async def global_error_handler(update, context):
         sqlite_name = getattr(error, "sqlite_errorname", None)
         safe_code = str(sqlite_code) if isinstance(sqlite_code, int) else "غير متاح"
         safe_name = sqlite_name if isinstance(sqlite_name, str) else "غير متاح"
-        sqlite_context = f"تصنيف SQLite: {category}\nرمز SQLite: {safe_name} (code={safe_code})\n"
+        sqlite_context = (
+            f"تصنيف SQLite: {category}\n"
+            f"رمز SQLite: {safe_name} (code={safe_code})\n"
+        )
+        sqlite_message = _safe_sqlite_message(error)
         logger.error(
-            "SQLite diagnostic category=%s sqlite_errorname=%s sqlite_errorcode=%s",
+            "SQLite diagnostic category=%s sqlite_errorname=%s sqlite_errorcode=%s sqlite_message=%s",
             category,
             safe_name,
             safe_code,
+            sqlite_message,
         )
 
     logger.error(
@@ -295,8 +314,7 @@ async def global_error_handler(update, context):
         f"مسار الاستدعاء: {stack}\n"
         f"{sqlite_context}"
         f"تلميح: {_error_hint(error)}\n\n"
-        "تم إخفاء نص الاستثناء ومدخلات المستخدم حفاظًا على الخصوصية. "
-        "يحتوي bot.log على تصنيف الاستثناء ومسار المشروع دون traceback خام."
+        "تم تنقيح المدخلات الحساسة؛ يظهر نص SQLite التفصيلي المنقح في bot.log."
     )
     report = _TOKEN_PATTERN.sub("[TELEGRAM_TOKEN_REDACTED]", report)[:3900]
 
@@ -413,7 +431,22 @@ def main():
     validate_config(CFG)
     init_db()
 
-    app = Application.builder().token(TOKEN).post_init(post_init).build()
+    # Keep transient Telegram failures short so one slow request does not hold up
+    # the update loop. These values apply to Bot API calls and getUpdates separately.
+    app = (
+        Application.builder()
+        .token(TOKEN)
+        .connect_timeout(5)
+        .read_timeout(8)
+        .write_timeout(8)
+        .pool_timeout(3)
+        .get_updates_connect_timeout(5)
+        .get_updates_read_timeout(8)
+        .get_updates_write_timeout(8)
+        .get_updates_pool_timeout(3)
+        .post_init(post_init)
+        .build()
+    )
     app.add_error_handler(global_error_handler)
 
     # Register the publisher conversation before generic messages/callbacks so its steps are consumed first.
