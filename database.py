@@ -153,6 +153,30 @@ def init_db() -> None:
                 created_at TEXT NOT NULL,
                 updated_at TEXT NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS gift_subscription_codes (
+                code TEXT PRIMARY KEY,
+                plan TEXT NOT NULL DEFAULT 'VIP',
+                duration_days INTEGER NOT NULL DEFAULT 30,
+                max_uses INTEGER NOT NULL,
+                used_count INTEGER NOT NULL DEFAULT 0,
+                status TEXT NOT NULL DEFAULT 'active',
+                created_by INTEGER NOT NULL,
+                created_at TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS gift_subscription_requests (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                code TEXT NOT NULL,
+                user_id INTEGER NOT NULL,
+                status TEXT NOT NULL DEFAULT 'pending',
+                phone TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL,
+                decided_at TEXT,
+                decided_by INTEGER,
+                UNIQUE(code,user_id),
+                FOREIGN KEY(code) REFERENCES gift_subscription_codes(code)
+            );
+            CREATE INDEX IF NOT EXISTS idx_gift_requests_status
+                ON gift_subscription_requests(status, created_at);
             CREATE TABLE IF NOT EXISTS subscription_payment_status (
                 user_id INTEGER PRIMARY KEY,
                 paid_amount TEXT NOT NULL DEFAULT '',
@@ -6115,6 +6139,126 @@ def db_count_free_subscription_requests(status: str = "pending") -> int:
             .execute("SELECT COUNT(*) FROM free_subscription_requests WHERE status=?", (status,))
             .fetchone()[0]
         )
+
+
+# Gift subscription codes -------------------------------------------------
+def db_create_gift_code(code: str, duration_days: int, max_uses: int, actor_id: int) -> dict[str, Any]:
+    code = " ".join(str(code or "").upper().split())
+    if not 2 <= len(code) <= 80 or "\n" in code or "\r" in code:
+        raise ValueError("Invalid gift code")
+    if not 1 <= int(duration_days) <= 3650 or not 1 <= int(max_uses) <= 100000:
+        raise ValueError("Invalid gift code limits")
+    now = datetime.datetime.now(datetime.timezone.utc).isoformat()
+    with db_lock:
+        conn = get_db()
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            conn.execute(
+                "INSERT INTO gift_subscription_codes(code,duration_days,max_uses,created_by,created_at) VALUES (?,?,?,?,?)",
+                (code, int(duration_days), int(max_uses), int(actor_id), now),
+            )
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+    return {"code": code, "duration_days": int(duration_days), "max_uses": int(max_uses)}
+
+
+def db_redeem_gift_code(code: str, user_id: int) -> tuple[str, dict[str, Any] | None]:
+    """Reserve one seat atomically and create one pending request per user/code."""
+    code = " ".join(str(code or "").upper().split())
+    now = datetime.datetime.now(datetime.timezone.utc).isoformat()
+    with db_lock:
+        conn = get_db()
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            existing = conn.execute(
+                "SELECT * FROM gift_subscription_requests WHERE code=? AND user_id=?", (code, int(user_id))
+            ).fetchone()
+            if existing:
+                conn.rollback()
+                return "already_used", dict(existing)
+            gift = conn.execute(
+                "SELECT * FROM gift_subscription_codes WHERE code=? AND status='active'", (code,)
+            ).fetchone()
+            if not gift:
+                conn.rollback()
+                return "invalid", None
+            if int(gift["used_count"]) >= int(gift["max_uses"]):
+                conn.rollback()
+                return "full", dict(gift)
+            conn.execute(
+                "INSERT INTO gift_subscription_requests(code,user_id,created_at) VALUES (?,?,?)",
+                (code, int(user_id), now),
+            )
+            conn.execute("UPDATE gift_subscription_codes SET used_count=used_count+1 WHERE code=?", (code,))
+            conn.commit()
+            return "accepted", {**dict(gift), "used_count": int(gift["used_count"]) + 1}
+        except Exception:
+            conn.rollback()
+            raise
+
+
+def db_list_gift_requests(status: str = "pending", limit: int = 50) -> list[sqlite3.Row]:
+    if status not in {"pending", "approved", "rejected"}:
+        raise ValueError("Unsupported gift request status")
+    with db_lock:
+        return get_db().execute(
+            """SELECT r.*,c.duration_days,c.max_uses,u.username,u.first_name,u.last_name
+               FROM gift_subscription_requests r JOIN gift_subscription_codes c ON c.code=r.code
+               LEFT JOIN users u ON u.user_id=r.user_id
+               WHERE r.status=? ORDER BY r.id LIMIT ?""",
+            (status, max(1, min(int(limit), 500))),
+        ).fetchall()
+
+
+def db_decide_gift_request(request_id: int, actor_id: int, approved: bool) -> dict[str, Any] | None:
+    now = datetime.datetime.now(datetime.timezone.utc).isoformat()
+    with db_lock:
+        conn = get_db()
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute(
+                "SELECT r.*,c.duration_days FROM gift_subscription_requests r JOIN gift_subscription_codes c ON c.code=r.code WHERE r.id=?",
+                (int(request_id),),
+            ).fetchone()
+            if not row or row["status"] != "pending":
+                conn.rollback()
+                return None
+            conn.execute(
+                "UPDATE gift_subscription_requests SET status=?,decided_at=?,decided_by=? WHERE id=?",
+                ("approved" if approved else "rejected", now, int(actor_id), int(request_id)),
+            )
+            conn.commit()
+            return dict(row)
+        except Exception:
+            conn.rollback()
+            raise
+
+
+def db_save_user_phone(user_id: int, phone: str) -> None:
+    with db_lock:
+        conn = get_db()
+        conn.execute("UPDATE users SET phone=? WHERE user_id=?", (str(phone)[:64], int(user_id)))
+        conn.commit()
+
+
+def db_has_approved_gift_request(user_id: int) -> bool:
+    with db_lock:
+        return bool(get_db().execute(
+            "SELECT 1 FROM gift_subscription_requests WHERE user_id=? AND status='approved' AND phone='' LIMIT 1",
+            (int(user_id),),
+        ).fetchone())
+
+
+def db_record_gift_phone(user_id: int, phone: str) -> None:
+    with db_lock:
+        conn = get_db()
+        conn.execute(
+            "UPDATE gift_subscription_requests SET phone=? WHERE user_id=? AND status='approved' AND phone=''",
+            (str(phone)[:64], int(user_id)),
+        )
+        conn.commit()
 
 
 def db_get_referral_promoter_stats(limit: int = 25, offset: int = 0) -> list[sqlite3.Row]:
