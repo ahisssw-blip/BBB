@@ -181,7 +181,7 @@ def _template_channels_keyboard() -> InlineKeyboardMarkup:
                 )
             ]
         )
-    rows.append([InlineKeyboardButton("🔙 إدارة قنوات النشر", callback_data="pub:back")])
+    rows.append([InlineKeyboardButton("🔙 إدارة قنوات النشر", callback_data="pub:templates_back")])
     return InlineKeyboardMarkup(rows)
 
 
@@ -555,6 +555,11 @@ async def callback_router(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
         await query.answer()
         await _safe_edit(query, "اختر القناة التي تريد تعديل قالبها:", _template_channels_keyboard())
         return TEMPLATE_MENU
+    if data == "pub:templates_back":
+        context.user_data.pop("publisher_template_draft", None)
+        await query.answer()
+        await _safe_edit(query, "إدارة قنوات النشر:", _menu_keyboard())
+        return MENU
     if data == "pub:template_editor":
         template = _template(context)
         await query.answer()
