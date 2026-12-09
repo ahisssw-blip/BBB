@@ -10,8 +10,6 @@ from telegram import (
     Update,
     InlineKeyboardButton,
     InlineKeyboardMarkup,
-    ReplyKeyboardMarkup,
-    KeyboardButton,
 )
 from telegram.constants import ParseMode
 from telegram.error import BadRequest, TelegramError
@@ -19,7 +17,7 @@ from telegram.ext import ContextTypes
 from html import escape
 
 from config import ADMIN_IDS, OWNER_ID
-from handlers.common import admin_only, backup_database, safe_send
+from handlers.common import admin_only, backup_database, safe_send, send_phone_confirmation
 from database import (
     db_get_stats,
     db_get_payments,
@@ -2109,13 +2107,9 @@ async def handle_admin_callback(update: Update, context: ContextTypes.DEFAULT_TY
                 try:
                     await context.bot.send_message(
                         int(item["user_id"]),
-                        "✅ تم تفعيل اشتراكك عبر كود الهدية.\n\nلاستكمال الاشتراك، يرجى مشاركة رقم هاتفك ليتم التواصل معك.",
-                        reply_markup=ReplyKeyboardMarkup(
-                            [[KeyboardButton("📞 مشاركة رقم الهاتف", request_contact=True)]],
-                            resize_keyboard=True,
-                            one_time_keyboard=True,
-                        ),
+                        "✅ تم تفعيل اشتراكك عبر كود الهدية.",
                     )
+                    await send_phone_confirmation(context.bot, int(item["user_id"]))
                 except TelegramError:
                     logger.warning("Gift activation succeeded but notification failed for user %s", item["user_id"], exc_info=True)
                 notice = "✅ تمت الموافقة وتفعيل الاشتراك وإبلاغ المستخدم."
@@ -3318,6 +3312,11 @@ async def handle_admin_callback(update: Update, context: ContextTypes.DEFAULT_TY
         }
         admin_text, user_text = labels[acceptance_type]
         await safe_send(context.bot, user_id, text=user_text, parse_mode=ParseMode.HTML)
+        if acceptance_type in {"full", "temporary", "partial"}:
+            try:
+                await send_phone_confirmation(context.bot, user_id)
+            except TelegramError:
+                logger.warning("Could not request phone for approved payment user %s", user_id, exc_info=True)
         await query.answer(admin_text)
         if source == "notice":
             await query.edit_message_text(admin_text)
