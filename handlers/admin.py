@@ -941,6 +941,30 @@ def user_activity_view(user_id: int, mode: str = "summary", page: int = 0):
     return text, InlineKeyboardMarkup(keyboard)
 
 
+def user_activity_linked_channels_view(user_id: int, channels: list[dict]):
+    """Render the live membership result for every channel linked for channel bans."""
+    text = (
+        "📡 <b>القنوات المرتبطـة بالحظر وحالة اشتراك المستخدم</b>\n"
+        f"المستخدم: <code>{int(user_id)}</code>\n\n"
+    )
+    if not channels:
+        text += "لا توجد قنوات مرتبطة في إعدادات حظر القنوات.\n"
+    else:
+        for channel in channels:
+            title = channel.get("title") or channel.get("chat_id")
+            status = channel.get("membership_status") or "تعذر التحقق"
+            text += f"• <b>{escape(str(title))}</b>\n"
+            text += f"  الحالة الحالية: <b>{escape(str(status))}</b>\n"
+            text += f"  ID القناة: <code>{int(channel['chat_id'])}</code>\n\n"
+    keyboard = [
+        [InlineKeyboardButton("📨 كل رسائل البوت", callback_data=f"adm_activity:messages:{int(user_id)}:0")],
+        [InlineKeyboardButton("📡 سجل دخول/خروج القنوات", callback_data=f"adm_activity:channels:{int(user_id)}:0")],
+        [InlineKeyboardButton("👤 ملخص المستخدم", callback_data=f"adm_activity:summary:{int(user_id)}:0")],
+        [InlineKeyboardButton("🔙 المستخدمون والدعم", callback_data="adm_section:users")],
+    ]
+    return text, InlineKeyboardMarkup(keyboard)
+
+
 async def send_admin_panel_as_new_message(message, user_id: int) -> None:
     text, keyboard = _admin_home_view(user_id)
     await message.reply_text(text, reply_markup=keyboard, parse_mode=ParseMode.MARKDOWN)
@@ -1700,8 +1724,27 @@ async def handle_admin_callback(update: Update, context: ContextTypes.DEFAULT_TY
             except ValueError:
                 await query.answer("بيانات البحث غير صالحة.", show_alert=True)
                 return
-            text, markup = user_activity_view(target_id, parts[1], page)
-            await query.answer()
+            if parts[1] == "current_channels":
+                await query.answer("⏳ جارٍ فحص القنوات المرتبطة...")
+                live_channels = []
+                for channel in db_get_linked_channels():
+                    item = dict(channel)
+                    try:
+                        member = await context.bot.get_chat_member(
+                            chat_id=int(item["chat_id"]), user_id=target_id
+                        )
+                        status = str(getattr(member, "status", ""))
+                        is_member = status in {"member", "administrator", "creator", "restricted"}
+                        item["membership_status"] = "مشترك" if is_member else "غير مشترك"
+                        item["membership_status"] += f" ({status})" if status else ""
+                    except TelegramError:
+                        item["membership_status"] = "تعذر التحقق من Telegram"
+                    live_channels.append(item)
+                text, markup = user_activity_linked_channels_view(target_id, live_channels)
+            else:
+                text, markup = user_activity_view(target_id, parts[1], page)
+            if parts[1] != "current_channels":
+                await query.answer()
             await query.edit_message_text(text, reply_markup=markup, parse_mode=ParseMode.HTML)
             return
     if data == "adm_operations":
