@@ -6221,6 +6221,27 @@ def db_count_gift_requests(status: str = "pending") -> int:
         ).fetchone()[0])
 
 
+def db_list_gift_code_history(code_limit: int = 25, users_per_code: int = 50) -> list[dict[str, Any]]:
+    """Return every created gift code together with the users who redeemed it."""
+    with db_lock:
+        conn = get_db()
+        codes = conn.execute(
+            "SELECT * FROM gift_subscription_codes ORDER BY created_at DESC LIMIT ?",
+            (max(1, min(int(code_limit), 100)),),
+        ).fetchall()
+        result = []
+        for code in codes:
+            requests = conn.execute(
+                """SELECT r.id,r.user_id,r.status,r.created_at,r.decided_at,r.phone,
+                          u.username,u.first_name,u.last_name
+                   FROM gift_subscription_requests r LEFT JOIN users u ON u.user_id=r.user_id
+                   WHERE r.code=? ORDER BY r.id DESC LIMIT ?""",
+                (code["code"], max(1, min(int(users_per_code), 100))),
+            ).fetchall()
+            result.append({"code": dict(code), "requests": [dict(row) for row in requests]})
+        return result
+
+
 def db_decide_gift_request(request_id: int, actor_id: int, approved: bool) -> dict[str, Any] | None:
     now = datetime.datetime.now(datetime.timezone.utc).isoformat()
     with db_lock:
