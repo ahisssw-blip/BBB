@@ -9,7 +9,7 @@ import os
 from pathlib import Path
 from functools import wraps
 
-from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
+from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup, KeyboardButton, ReplyKeyboardMarkup
 from telegram.constants import ParseMode
 from telegram.error import BadRequest, Forbidden, TelegramError
 from telegram.ext import Application, ContextTypes
@@ -40,6 +40,22 @@ from locales import TEXT
 
 logger = logging.getLogger(__name__)
 MAX_TEMP_DELETE_ATTEMPTS = 5
+
+
+def phone_confirmation_keyboard() -> ReplyKeyboardMarkup:
+    return ReplyKeyboardMarkup(
+        [[KeyboardButton("📞 مشاركة رقم الهاتف", request_contact=True)]],
+        resize_keyboard=True,
+        one_time_keyboard=True,
+    )
+
+
+async def send_phone_confirmation(bot, user_id: int) -> None:
+    await bot.send_message(
+        chat_id=int(user_id),
+        text="لاستكمال الاشتراك، يرجى مشاركة رقم هاتفك ليتم التواصل معك.",
+        reply_markup=phone_confirmation_keyboard(),
+    )
 
 
 async def safe_edit_message_text(query, text: str, **kwargs):
