@@ -70,6 +70,12 @@ def _cancel_keyboard() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup([[InlineKeyboardButton("🔙 إلغاء", callback_data="pub:back")]])
 
 
+def _edit_post_cancel_keyboard() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(
+        [[InlineKeyboardButton("🔙 صفحة إنشاء منشور", callback_data="pub:create_post_page")]]
+    )
+
+
 def _menu_keyboard() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(
         [
@@ -253,7 +259,7 @@ def _edit_post_keyboard(post: dict[str, Any]) -> InlineKeyboardMarkup:
             [InlineKeyboardButton("🗑 حذف زر الرابط", callback_data="pub:delete_link")],
             [InlineKeyboardButton(f"✏️ تعديل التفاعلات ({reaction_count})", callback_data="pub:edit_reactions")],
             [InlineKeyboardButton("🗑 حذف أزرار التفاعلات", callback_data="pub:delete_reactions")],
-            [InlineKeyboardButton("🔙 رجوع", callback_data="pub:templates")],
+            [InlineKeyboardButton("🔙 صفحة إنشاء منشور", callback_data="pub:create_post_page")],
         ]
     )
 
@@ -645,7 +651,7 @@ async def callback_router(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
         await _safe_edit(
             query,
             "أرسل رابط المنشور الذي تريد تعديل أزراره.",
-            _cancel_keyboard(),
+            _edit_post_cancel_keyboard(),
         )
         return EDIT_POST_WAIT_LINK
     if data == "pub:edit_menu":
@@ -659,7 +665,7 @@ async def callback_router(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
         await _safe_edit(
             query,
             "أرسل زر الرابط الجديد بهذه الصيغة: اسم الزر - https://example.com",
-            _cancel_keyboard(),
+            _edit_post_cancel_keyboard(),
         )
         return EDIT_POST_WAIT_BUTTON
     if data == "pub:delete_link":
@@ -951,7 +957,7 @@ async def receive_edit_post_link(update: Update, context: ContextTypes.DEFAULT_T
         )
     except (TelegramError, ValueError) as exc:
         await _delete_input(message)
-        await _show_prompt_result(update, context, str(exc), _cancel_keyboard())
+        await _show_prompt_result(update, context, str(exc), _edit_post_cancel_keyboard())
         return EDIT_POST_WAIT_LINK
     await _delete_input(message)
     await _show_prompt_result(
@@ -974,7 +980,7 @@ async def receive_edit_link_button(update: Update, context: ContextTypes.DEFAULT
         await _save_edited_post(context, post)
     except (TelegramError, ValueError) as exc:
         await _delete_input(message)
-        await _show_prompt_result(update, context, str(exc), _cancel_keyboard())
+        await _show_prompt_result(update, context, str(exc), _edit_post_cancel_keyboard())
         return EDIT_POST_WAIT_BUTTON
     await _delete_input(message)
     await _show_prompt_result(
