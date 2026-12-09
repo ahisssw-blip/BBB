@@ -951,12 +951,12 @@ def user_activity_linked_channels_view(user_id: int, channels: list[dict]):
         text += "لا توجد قنوات مرتبطة في إعدادات حظر القنوات.\n"
     else:
         sections = (
-            ("القنوات المشترك بها", "مشترك"),
-            ("القنوات غير المشترك بها", "غير مشترك"),
-            ("القنوات المحظور منها", "محظور"),
+            ("الــقــنــوات الــمــشــتــرك بــهــا", "مشترك"),
+            ("الــقــنــوات غــيــر الــمــشــتــرك بــهــا", "غير مشترك"),
+            ("الــقــنــوات الــمــحــظــور مــنــهــا", "محظور"),
         )
         for heading, expected_status in sections:
-            text += f"<b>{heading}</b>\n"
+            text += f"<b>{heading}</b>ـــــــــــــــــــــــ\n"
             matching = [
                 channel
                 for channel in channels
@@ -967,7 +967,7 @@ def user_activity_linked_channels_view(user_id: int, channels: list[dict]):
                 continue
             for channel in matching:
                 title = channel.get("title") or channel.get("chat_id")
-                text += f"◉ قناة {escape(str(title))}\nـــــــــــــــــــــــــــــــــــــــــــــــــــــــــــ\n\n"
+                text += f"◉ قناة {escape(str(title))}\n"
     keyboard = [
         [InlineKeyboardButton("📨 كل رسائل البوت", callback_data=f"adm_activity:messages:{int(user_id)}:0")],
         [InlineKeyboardButton("📡 سجل دخول/خروج القنوات", callback_data=f"adm_activity:channels:{int(user_id)}:0")],
