@@ -6212,6 +6212,15 @@ def db_list_gift_requests(status: str = "pending", limit: int = 50) -> list[sqli
         ).fetchall()
 
 
+def db_count_gift_requests(status: str = "pending") -> int:
+    if status not in {"pending", "approved", "rejected"}:
+        raise ValueError("Unsupported gift request status")
+    with db_lock:
+        return int(get_db().execute(
+            "SELECT COUNT(*) FROM gift_subscription_requests WHERE status=?", (status,)
+        ).fetchone()[0])
+
+
 def db_decide_gift_request(request_id: int, actor_id: int, approved: bool) -> dict[str, Any] | None:
     now = datetime.datetime.now(datetime.timezone.utc).isoformat()
     with db_lock:
