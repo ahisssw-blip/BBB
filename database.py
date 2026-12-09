@@ -523,6 +523,8 @@ def init_db() -> None:
                 reaction_keys_json TEXT NOT NULL DEFAULT '[]',
                 link_text TEXT NOT NULL DEFAULT '',
                 link_url TEXT NOT NULL DEFAULT '',
+                copy_text TEXT NOT NULL DEFAULT '',
+                copy_label TEXT NOT NULL DEFAULT '',
                 updated_at TEXT NOT NULL DEFAULT '',
                 FOREIGN KEY (chat_id) REFERENCES publisher_channels(chat_id)
                     ON DELETE CASCADE
@@ -903,6 +905,8 @@ def init_db() -> None:
             "ON support_conversation_views(viewer_role, viewer_id, input_mode)"
         )
         _migrate_legacy_support_tickets(conn)
+        _ensure_column(conn, "publisher_templates", "copy_text", "TEXT NOT NULL DEFAULT ''")
+        _ensure_column(conn, "publisher_templates", "copy_label", "TEXT NOT NULL DEFAULT ''")
         legacy_hidden_table = conn.execute(
             "SELECT 1 FROM sqlite_master WHERE type='table' AND name='referral_admin_hidden_requests'"
         ).fetchone()
@@ -2984,7 +2988,9 @@ def db_get_publisher_templates() -> list[sqlite3.Row]:
                 """SELECT c.*, COALESCE(t.enabled, 0) AS template_enabled,
                           COALESCE(t.reaction_keys_json, '[]') AS reaction_keys_json,
                           COALESCE(t.link_text, '') AS link_text,
-                          COALESCE(t.link_url, '') AS link_url
+                          COALESCE(t.link_url, '') AS link_url,
+                          COALESCE(t.copy_text, '') AS copy_text,
+                          COALESCE(t.copy_label, '') AS copy_label
                    FROM publisher_channels AS c
                    LEFT JOIN publisher_templates AS t ON t.chat_id=c.chat_id
                   ORDER BY c.title COLLATE NOCASE, c.chat_id"""
@@ -2999,7 +3005,9 @@ def db_get_publisher_template(chat_id: int) -> sqlite3.Row | None:
             """SELECT c.*, COALESCE(t.enabled, 0) AS template_enabled,
                       COALESCE(t.reaction_keys_json, '[]') AS reaction_keys_json,
                       COALESCE(t.link_text, '') AS link_text,
-                      COALESCE(t.link_url, '') AS link_url
+                      COALESCE(t.link_url, '') AS link_url,
+                      COALESCE(t.copy_text, '') AS copy_text,
+                      COALESCE(t.copy_label, '') AS copy_label
                  FROM publisher_channels AS c
                  LEFT JOIN publisher_templates AS t ON t.chat_id=c.chat_id
                 WHERE c.chat_id=?""",
@@ -3013,21 +3021,27 @@ def db_set_publisher_template(
     reaction_keys_json: str,
     link_text: str,
     link_url: str,
+    copy_text: str = "",
+    copy_label: str = "",
 ) -> None:
     now = datetime.datetime.now(datetime.timezone.utc).isoformat()
     with db_lock:
         conn = get_db()
         conn.execute(
             """INSERT INTO publisher_templates
-                   (chat_id, enabled, reaction_keys_json, link_text, link_url, updated_at)
-               VALUES (?, ?, ?, ?, ?, ?)
+                   (chat_id, enabled, reaction_keys_json, link_text, link_url,
+                    copy_text, copy_label, updated_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                ON CONFLICT(chat_id) DO UPDATE SET
                    enabled=excluded.enabled,
                    reaction_keys_json=excluded.reaction_keys_json,
                    link_text=excluded.link_text,
                    link_url=excluded.link_url,
+                   copy_text=excluded.copy_text,
+                   copy_label=excluded.copy_label,
                    updated_at=excluded.updated_at""",
-            (int(chat_id), int(enabled), reaction_keys_json, link_text, link_url, now),
+            (int(chat_id), int(enabled), reaction_keys_json, link_text, link_url,
+             copy_text, copy_label, now),
         )
         conn.commit()
 
