@@ -38,6 +38,7 @@ from handlers.admin import (
     handle_payment_rejection_input,
     handle_partial_payment_acceptance_input,
     handle_subscription_admin_input,
+    user_activity_view,
 )
 from database import db_get_user_for_ban
 from handlers.common import (
@@ -1165,6 +1166,37 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
 
     if user.id in ADMIN_IDS and await handle_monitored_search_input(update, context, text):
+        return
+
+    if user.id in ADMIN_IDS and context.user_data.get("admin_action") == "user_activity_search":
+        value = text.strip()
+        target_id = None
+        if value.startswith("@"):
+            target_id = db_find_user_id_by_username(value[1:])
+        else:
+            try:
+                target_id = int(value)
+            except ValueError:
+                target_id = db_find_user_id_by_username(value)
+        if not target_id or target_id <= 0:
+            await update.message.reply_text("أرسل ID صحيحًا أو @username مسجلًا في قاعدة بيانات البوت.")
+            return
+        context.user_data.pop("admin_action", None)
+        try:
+            profile_photos = await context.bot.get_user_profile_photos(int(target_id), limit=1)
+            if getattr(profile_photos, "total_count", 0) and profile_photos.photos:
+                await update.message.reply_photo(
+                    photo=profile_photos.photos[0][-1].file_id,
+                    caption=f"📷 الصورة الحالية للمستخدم {target_id}",
+                )
+        except TelegramError:
+            logger.info("Could not fetch profile photo for activity user_id=%s", target_id)
+        result_text, result_keyboard = user_activity_view(int(target_id))
+        await update.message.reply_text(
+            result_text,
+            reply_markup=result_keyboard,
+            parse_mode=ParseMode.HTML,
+        )
         return
 
     if user.id in ADMIN_IDS and context.user_data.get("admin_action") == "payment_search":
