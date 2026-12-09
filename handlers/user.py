@@ -1191,7 +1191,7 @@ async def handle_contact(update: Update, context: ContextTypes.DEFAULT_TYPE):
     db_record_gift_phone(user.id, contact.phone_number)
     context.user_data.pop("gift_waiting_phone", None)
     await update.message.reply_text(
-        "✅ تم استلام رقمك بنجاح.", reply_markup=ReplyKeyboardRemove()
+        "✅ تم استلام التأكيد بنجاح.", reply_markup=ReplyKeyboardRemove()
     )
     try:
         await update.message.delete()
