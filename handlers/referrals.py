@@ -6,6 +6,7 @@ from html import escape
 from telegram import CopyTextButton, InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.error import BadRequest, TelegramError
 import database as db
+from handlers.common import send_phone_confirmation
 
 logger = logging.getLogger(__name__)
 
@@ -339,6 +340,14 @@ async def handle_referral_callback(update, context) -> bool:
                 if not row or row["status"] != "approved":
                     raise RuntimeError("Approved subscription request was not found by id")
                 db.db_extend_subscription(int(row["user_id"]), update.effective_user.id, int(row["duration_days"]), "اشتراك مجاني بالدعوات")
+                try:
+                    await send_phone_confirmation(context.bot, int(row["user_id"]))
+                except TelegramError:
+                    logger.warning(
+                        "Could not request phone for free referral user %s",
+                        row["user_id"],
+                        exc_info=True,
+                    )
             except Exception:
                 logger.exception("Free subscription grant failed after approved claim")
                 db.db_revert_free_subscription_request(item_id, update.effective_user.id, "تعذر تفعيل الاشتراك بعد الموافقة، أُعيد الطلب للمراجعة.")
