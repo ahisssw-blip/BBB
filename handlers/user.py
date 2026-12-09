@@ -1294,6 +1294,12 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     if user.id not in ADMIN_IDS and context.user_data.get("gift_waiting_code"):
         context.user_data.pop("gift_waiting_code", None)
+        subscription = db_get_subscription_status(user.id)
+        if str(subscription.get("status") or "").lower() == "active":
+            await update.message.reply_text(
+                "ℹ️ هذه الميزة مخصصة لغير المشتركين حصراً. اشتراكك الحالي فعال، ولا يمكنك استخدام كود اشتراك هدية."
+            )
+            return
         status, _details = db_redeem_gift_code(text.strip(), user.id)
         if status == "invalid":
             await update.message.reply_text("❌ كود الاشتراك خاطئ.")
