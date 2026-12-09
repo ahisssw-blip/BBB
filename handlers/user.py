@@ -5,7 +5,13 @@ import logging
 import time
 import datetime
 from html import escape
-from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup, MessageEntity
+from telegram import (
+    Update,
+    InlineKeyboardButton,
+    InlineKeyboardMarkup,
+    MessageEntity,
+    ReplyKeyboardRemove,
+)
 from telegram.constants import ParseMode
 from telegram.error import BadRequest, TelegramError
 from telegram.ext import ContextTypes
@@ -1164,23 +1170,33 @@ def resolve_admin_target_id(message, text: str) -> int | None:
     return target_id if target_id > 0 else None
 
 
+async def handle_contact(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Store an approved user's contact, remove the keyboard, and delete the contact message."""
+    user = update.effective_user
+    contact = update.message.contact
+    if not user or not contact:
+        return
+    if not (context.user_data.get("gift_waiting_phone") or db_has_approved_gift_request(user.id)):
+        return
+    if not contact.user_id or int(contact.user_id) != int(user.id):
+        await update.message.reply_text("يرجى استخدام الزر لمشاركة رقم هاتفك الشخصي.")
+        return
+
+    db_save_user_phone(user.id, contact.phone_number)
+    db_record_gift_phone(user.id, contact.phone_number)
+    context.user_data.pop("gift_waiting_phone", None)
+    await update.message.reply_text(
+        "✅ تم استلام رقمك بنجاح.", reply_markup=ReplyKeyboardRemove()
+    )
+    try:
+        await update.message.delete()
+    except TelegramError:
+        logger.info("Could not delete shared phone contact message for user_id=%s", user.id)
+
+
 async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user = update.effective_user
     text = update.message.text or update.message.caption or ""
-    contact = getattr(update.message, "contact", None)
-    if contact and (context.user_data.get("gift_waiting_phone") or db_has_approved_gift_request(user.id)):
-        if int(contact.user_id or user.id) != int(user.id):
-            await update.message.reply_text("يرجى استخدام زر مشاركة رقم هاتفك أنت.")
-            return
-        db_save_user_phone(user.id, contact.phone_number)
-        db_record_gift_phone(user.id, contact.phone_number)
-        context.user_data.pop("gift_waiting_phone", None)
-        try:
-            await update.message.delete()
-        except TelegramError:
-            logger.info("Could not delete shared phone contact message for user_id=%s", user.id)
-        await update.message.reply_text("✅ تم استلام رقم هاتفك، وسيتم التواصل معك قريبًا.", reply_markup=None)
-        return
     if not isinstance(text, str):
         text = ""
     if (
