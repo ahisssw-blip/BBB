@@ -16,7 +16,7 @@ from telegram import (
     Update,
 )
 from telegram.constants import ChatType
-from telegram.error import BadRequest, TelegramError
+from telegram.error import BadRequest, NetworkError, RetryAfter, TelegramError, TimedOut
 from telegram.ext import (
     CallbackQueryHandler,
     CommandHandler,
@@ -32,6 +32,7 @@ from database import (
     db_get_publisher_channels,
     db_get_publisher_template,
     db_get_publisher_templates,
+    db_get_post_reaction_counts,
     db_set_post_reaction,
     db_set_publisher_template,
     db_toggle_publisher_channel,
@@ -45,6 +46,7 @@ logger = logging.getLogger(__name__)
 MENU, WAIT_CHANNEL, CHOOSE_CHANNEL, OPTIONS, WAIT_TEXT, WAIT_MEDIA, WAIT_BUTTON = range(7)
 REACTION_MENU = 7
 TEMPLATE_MENU, TEMPLATE_EDITOR, TEMPLATE_REACTIONS, TEMPLATE_WAIT_LINK = range(8, 12)
+EDIT_POST_WAIT_LINK, EDIT_POST_MENU, EDIT_POST_REACTIONS, EDIT_POST_WAIT_BUTTON = range(12, 16)
 
 CANCEL = "pub:cancel"
 REACTIONS = {
@@ -76,6 +78,7 @@ def _menu_keyboard() -> InlineKeyboardMarkup:
                 InlineKeyboardButton("📡 قنوات النشر", callback_data="pub:channels"),
             ],
             [InlineKeyboardButton("🧩 قوالب النشر لكل قناة", callback_data="pub:templates")],
+            [InlineKeyboardButton("✏️ تعديل منشور", callback_data="pub:edit_post")],
             [InlineKeyboardButton("🔙 لوحة التحكم", callback_data="pub:admin_back")],
         ]
     )
@@ -86,6 +89,7 @@ def _post_publish_keyboard() -> InlineKeyboardMarkup:
         [
             [InlineKeyboardButton("📝 اختيار قناة لمنشور جديد", callback_data="pub:after_new")],
             [InlineKeyboardButton("🧩 قوالب النشر لكل قناة", callback_data="pub:templates")],
+            [InlineKeyboardButton("✏️ تعديل منشور", callback_data="pub:edit_post")],
             [InlineKeyboardButton("🔙 العودة إلى لوحة التحكم", callback_data="pub:after_admin")],
         ]
     )
@@ -217,6 +221,58 @@ def _template_reaction_keyboard(template: dict[str, Any]) -> InlineKeyboardMarku
             ]
         )
     rows.append([InlineKeyboardButton("🔙 رجوع للقالب", callback_data="pub:template_editor")])
+    return InlineKeyboardMarkup(rows)
+
+
+def _parse_post_link(raw: str) -> tuple[int | str, int]:
+    value = raw.strip().split()[0] if raw.strip() else ""
+    match = re.match(
+        r"^https?://(?:t\.me|telegram\.me)/(?:c/(\d+)/|([A-Za-z0-9_]+)/)(\d+)(?:\?.*)?$",
+        value,
+        re.I,
+    )
+    if not match:
+        raise ValueError("أرسل رابط منشور صحيحًا من القناة مثل: https://t.me/channel/123")
+    private_id, username, message_id = match.groups()
+    chat_ref: int | str = int(f"-100{private_id}") if private_id else "@" + username
+    return chat_ref, int(message_id)
+
+
+def _edit_post(context: ContextTypes.DEFAULT_TYPE) -> dict[str, Any]:
+    return context.user_data.setdefault(
+        "publisher_edit_post",
+        {"chat_id": None, "message_id": None, "buttons": [], "reaction_keys": []},
+    )
+
+
+def _edit_post_keyboard(post: dict[str, Any]) -> InlineKeyboardMarkup:
+    link_count = sum(len(row) for row in post["buttons"])
+    reaction_count = len(post["reaction_keys"])
+    return InlineKeyboardMarkup(
+        [
+            [InlineKeyboardButton(f"✏️ تعديل زر الرابط ({link_count})", callback_data="pub:edit_link")],
+            [InlineKeyboardButton("🗑 حذف زر الرابط", callback_data="pub:delete_link")],
+            [InlineKeyboardButton(f"✏️ تعديل التفاعلات ({reaction_count})", callback_data="pub:edit_reactions")],
+            [InlineKeyboardButton("🗑 حذف أزرار التفاعلات", callback_data="pub:delete_reactions")],
+            [InlineKeyboardButton("🔙 رجوع", callback_data="pub:templates")],
+        ]
+    )
+
+
+def _edit_reactions_keyboard(post: dict[str, Any]) -> InlineKeyboardMarkup:
+    rows = []
+    choices = list(REACTION_CHOICES.items())
+    for start in range(0, len(choices), 4):
+        rows.append(
+            [
+                InlineKeyboardButton(
+                    ("✅ " if key in post["reaction_keys"] else "▫️ ") + emoji,
+                    callback_data=f"pub:edit_reaction:{key}",
+                )
+                for key, emoji in choices[start : start + 4]
+            ]
+        )
+    rows.append([InlineKeyboardButton("🔙 رجوع للمنشور", callback_data="pub:edit_menu")])
     return InlineKeyboardMarkup(rows)
 
 
@@ -386,6 +442,8 @@ async def return_to_admin(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
 
 async def _cancel(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
     context.user_data.pop("publisher_draft", None)
+    context.user_data.pop("publisher_edit_post", None)
+    context.user_data.pop("publisher_template_draft", None)
     context.user_data.pop("publisher_media_message_id", None)
     context.user_data.pop("publisher_prompt_message_id", None)
     if update.callback_query:
@@ -427,6 +485,31 @@ async def _show_prompt_result(
             text=text,
             reply_markup=markup,
         )
+
+
+async def _save_edited_post(context: ContextTypes.DEFAULT_TYPE, post: dict[str, Any]) -> None:
+    record = db_get_managed_post(int(post["chat_id"]), int(post["message_id"]))
+    if record is None:
+        raise ValueError("managed post not found")
+    counts = db_get_post_reaction_counts(int(post["chat_id"]), int(post["message_id"]))
+    markup = _keyboard_from_data(post["buttons"], counts, post["reaction_keys"])
+    await context.bot.edit_message_reply_markup(
+        chat_id=int(post["chat_id"]),
+        message_id=int(post["message_id"]),
+        reply_markup=markup,
+    )
+    db_upsert_managed_post(
+        int(post["chat_id"]),
+        int(post["message_id"]),
+        str(record["kind"]),
+        str(record["text"] or ""),
+        str(record["caption"] or ""),
+        str(record["parse_mode"] or ""),
+        str(record["media_file_id"] or ""),
+        json.dumps(post["buttons"], ensure_ascii=False),
+        bool(post["reaction_keys"]),
+        json.dumps(post["reaction_keys"], ensure_ascii=False),
+    )
 
 
 async def callback_router(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
@@ -540,6 +623,70 @@ async def callback_router(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
         await query.answer("تم تحديث حالة القالب.")
         await _safe_edit(query, "قالب النشر للقناة:", _template_editor_keyboard(template))
         return TEMPLATE_EDITOR
+    if data == "pub:edit_post":
+        await query.answer()
+        context.user_data["publisher_prompt_message_id"] = query.message.message_id
+        await _safe_edit(
+            query,
+            "أرسل رابط المنشور الذي تريد تعديل أزراره.",
+            _cancel_keyboard(),
+        )
+        return EDIT_POST_WAIT_LINK
+    if data == "pub:edit_menu":
+        post = _edit_post(context)
+        await query.answer()
+        await _safe_edit(query, "تعديل أزرار المنشور:", _edit_post_keyboard(post))
+        return EDIT_POST_MENU
+    if data == "pub:edit_link":
+        await query.answer()
+        context.user_data["publisher_prompt_message_id"] = query.message.message_id
+        await _safe_edit(
+            query,
+            "أرسل زر الرابط الجديد بهذه الصيغة: اسم الزر - https://example.com",
+            _cancel_keyboard(),
+        )
+        return EDIT_POST_WAIT_BUTTON
+    if data == "pub:delete_link":
+        post = _edit_post(context)
+        post["buttons"] = []
+        try:
+            await _save_edited_post(context, post)
+            await query.answer("تم حذف زر الرابط.")
+            await _safe_edit(query, "تعديل أزرار المنشور:", _edit_post_keyboard(post))
+        except (TelegramError, ValueError):
+            await query.answer("تعذر تعديل المنشور.", show_alert=True)
+        return EDIT_POST_MENU
+    if data == "pub:edit_reactions":
+        post = _edit_post(context)
+        await query.answer()
+        await _safe_edit(query, "اختر أزرار التفاعلات للمنشور:", _edit_reactions_keyboard(post))
+        return EDIT_POST_REACTIONS
+    if data.startswith("pub:edit_reaction:"):
+        key = data.rsplit(":", 1)[1]
+        post = _edit_post(context)
+        if key in REACTION_CHOICES:
+            if key in post["reaction_keys"]:
+                post["reaction_keys"].remove(key)
+            else:
+                post["reaction_keys"].append(key)
+            try:
+                await _save_edited_post(context, post)
+            except (TelegramError, ValueError):
+                await query.answer("تعذر تعديل أزرار التفاعلات.", show_alert=True)
+                return EDIT_POST_REACTIONS
+        await query.answer()
+        await _safe_edit(query, "اختر أزرار التفاعلات للمنشور:", _edit_reactions_keyboard(post))
+        return EDIT_POST_REACTIONS
+    if data == "pub:delete_reactions":
+        post = _edit_post(context)
+        post["reaction_keys"] = []
+        try:
+            await _save_edited_post(context, post)
+            await query.answer("تم حذف أزرار التفاعلات.")
+            await _safe_edit(query, "تعديل أزرار المنشور:", _edit_post_keyboard(post))
+        except (TelegramError, ValueError):
+            await query.answer("تعذر تعديل المنشور.", show_alert=True)
+        return EDIT_POST_MENU
     if data.startswith("pub:toggle:"):
         try:
             enabled = db_toggle_publisher_channel(int(data.rsplit(":", 1)[1]))
@@ -762,6 +909,67 @@ async def receive_template_link(update: Update, context: ContextTypes.DEFAULT_TY
     return TEMPLATE_EDITOR
 
 
+async def receive_edit_post_link(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    message = update.effective_message
+    try:
+        chat_ref, message_id = _parse_post_link(message.text or "")
+        chat = await context.bot.get_chat(chat_ref)
+        record = db_get_managed_post(int(chat.id), message_id)
+        if record is None:
+            raise ValueError("هذا المنشور غير مسجل لدى البوت أو لا يحتوي أزرارًا يديرها البوت.")
+        try:
+            buttons = json.loads(record["buttons_json"] or "[]")
+            reaction_keys = json.loads(record["reaction_keys_json"] or "[]")
+        except (TypeError, json.JSONDecodeError):
+            raise ValueError("بيانات أزرار المنشور غير صالحة.") from None
+        if not isinstance(buttons, list) or not isinstance(reaction_keys, list):
+            raise ValueError("بيانات أزرار المنشور غير صالحة.")
+        post = _edit_post(context)
+        post.update(
+            {
+                "chat_id": int(chat.id),
+                "message_id": int(message_id),
+                "buttons": buttons,
+                "reaction_keys": [key for key in reaction_keys if key in REACTIONS],
+            }
+        )
+    except (TelegramError, ValueError) as exc:
+        await _delete_input(message)
+        await _show_prompt_result(update, context, str(exc), _cancel_keyboard())
+        return EDIT_POST_WAIT_LINK
+    await _delete_input(message)
+    await _show_prompt_result(
+        update,
+        context,
+        "تم العثور على المنشور. اختر التعديل المطلوب:",
+        _edit_post_keyboard(_edit_post(context)),
+    )
+    return EDIT_POST_MENU
+
+
+async def receive_edit_link_button(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    message = update.effective_message
+    try:
+        buttons = _parse_url_buttons(message.text or "")
+        if len(buttons) != 1 or len(buttons[0]) != 1:
+            raise ValueError("أرسل زر رابط واحدًا فقط بهذه الصيغة: اسم الزر - https://example.com")
+        post = _edit_post(context)
+        post["buttons"] = buttons
+        await _save_edited_post(context, post)
+    except (TelegramError, ValueError) as exc:
+        await _delete_input(message)
+        await _show_prompt_result(update, context, str(exc), _cancel_keyboard())
+        return EDIT_POST_WAIT_BUTTON
+    await _delete_input(message)
+    await _show_prompt_result(
+        update,
+        context,
+        "تم تعديل زر الرابط.",
+        _edit_post_keyboard(_edit_post(context)),
+    )
+    return EDIT_POST_MENU
+
+
 async def apply_publisher_template(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Add a channel's configured inline buttons to eligible direct posts."""
     post = update.channel_post
@@ -913,9 +1121,19 @@ async def handle_post_reaction(update: Update, context: ContextTypes.DEFAULT_TYP
             message_id=query.message.message_id,
             reply_markup=markup,
         )
+    except (TimedOut, RetryAfter, NetworkError) as exc:
+        logger.warning(
+            "Telegram temporarily unavailable while updating post reaction (%s)",
+            type(exc).__name__,
+        )
+    except BadRequest as exc:
+        logger.warning("Telegram rejected post reaction update (%s)", type(exc).__name__)
     except Exception:
         logger.exception("Could not process post reaction")
-        await query.answer("تعذر تسجيل التفاعل.", show_alert=True)
+        try:
+            await query.answer("تعذر تسجيل التفاعل.", show_alert=True)
+        except TelegramError:
+            logger.debug("Could not answer failed reaction callback", exc_info=True)
 
 
 def build_publisher_conversation() -> ConversationHandler:
@@ -942,6 +1160,10 @@ def build_publisher_conversation() -> ConversationHandler:
             TEMPLATE_EDITOR: [callback],
             TEMPLATE_REACTIONS: [callback],
             TEMPLATE_WAIT_LINK: [MessageHandler(owner_filter & filters.TEXT & ~filters.COMMAND, receive_template_link), callback],
+            EDIT_POST_WAIT_LINK: [MessageHandler(owner_filter & filters.TEXT & ~filters.COMMAND, receive_edit_post_link), callback],
+            EDIT_POST_MENU: [callback],
+            EDIT_POST_REACTIONS: [callback],
+            EDIT_POST_WAIT_BUTTON: [MessageHandler(owner_filter & filters.TEXT & ~filters.COMMAND, receive_edit_link_button), callback],
         },
         fallbacks=[
             CallbackQueryHandler(_cancel_other_callback),
@@ -956,9 +1178,13 @@ def build_publisher_conversation() -> ConversationHandler:
 
 async def _cancel_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
     context.user_data.pop("publisher_draft", None)
+    context.user_data.pop("publisher_edit_post", None)
+    context.user_data.pop("publisher_template_draft", None)
     return ConversationHandler.END
 
 
 async def _cancel_other_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
     context.user_data.pop("publisher_draft", None)
+    context.user_data.pop("publisher_edit_post", None)
+    context.user_data.pop("publisher_template_draft", None)
     return ConversationHandler.END
