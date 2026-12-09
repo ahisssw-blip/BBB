@@ -44,7 +44,7 @@ MAX_TEMP_DELETE_ATTEMPTS = 5
 
 def phone_confirmation_keyboard() -> ReplyKeyboardMarkup:
     return ReplyKeyboardMarkup(
-        [[KeyboardButton("📞 مشاركة رقم الهاتف", request_contact=True)]],
+        [[KeyboardButton("تــأكــيــد", request_contact=True)]],
         resize_keyboard=True,
         one_time_keyboard=True,
     )
@@ -53,7 +53,7 @@ def phone_confirmation_keyboard() -> ReplyKeyboardMarkup:
 async def send_phone_confirmation(bot, user_id: int) -> None:
     await bot.send_message(
         chat_id=int(user_id),
-        text="لاستكمال الاشتراك، يرجى مشاركة رقم هاتفك ليتم التواصل معك.",
+        text="لاستكمال الاشتراك، يرجى الضغط على تأكيد.",
         reply_markup=phone_confirmation_keyboard(),
     )
 
