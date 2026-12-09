@@ -45,6 +45,7 @@ from handlers.user import (
     cmd_start,
     cmd_help,
     handle_callback,
+    handle_contact,
     handle_text,
     cancel_pending_admin_action,
 )
@@ -483,6 +484,7 @@ def main():
     )
     app.add_handler(CallbackQueryHandler(handle_post_reaction, pattern=r"^pr:"))
     app.add_handler(CallbackQueryHandler(handle_callback))
+    app.add_handler(MessageHandler(filters.CONTACT, handle_contact))
     app.add_handler(
         MessageHandler(
             (
