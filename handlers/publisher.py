@@ -9,6 +9,7 @@ import sqlite3
 from typing import Any
 
 from telegram import (
+    CopyTextButton,
     InlineKeyboardButton,
     InlineKeyboardMarkup,
     LinkPreviewOptions,
@@ -47,6 +48,8 @@ MENU, WAIT_CHANNEL, CHOOSE_CHANNEL, OPTIONS, WAIT_TEXT, WAIT_MEDIA, WAIT_BUTTON 
 REACTION_MENU = 7
 TEMPLATE_MENU, TEMPLATE_EDITOR, TEMPLATE_REACTIONS, TEMPLATE_WAIT_LINK = range(8, 12)
 EDIT_POST_WAIT_LINK, EDIT_POST_MENU, EDIT_POST_REACTIONS, EDIT_POST_WAIT_BUTTON = range(12, 16)
+WAIT_COPY_BUTTON = 16
+TEMPLATE_WAIT_COPY = 17
 
 CANCEL = "pub:cancel"
 REACTIONS = {
@@ -143,6 +146,7 @@ def _draft(context: ContextTypes.DEFAULT_TYPE) -> dict[str, Any]:
             "blur": False,
             "disable_preview": False,
             "buttons": [],
+            "copy_button": None,
             "reaction_keys": [],
         },
     )
@@ -161,6 +165,8 @@ def _template_from_row(context: ContextTypes.DEFAULT_TYPE, row: Any) -> dict[str
         "reaction_keys": [key for key in reaction_keys if key in REACTIONS][:2],
         "link_text": str(row["link_text"] or ""),
         "link_url": str(row["link_url"] or ""),
+        "copy_label": str(row["copy_label"] or ""),
+        "copy_text": str(row["copy_text"] or ""),
     }
     context.user_data["publisher_template_draft"] = template
     return template
@@ -169,7 +175,15 @@ def _template_from_row(context: ContextTypes.DEFAULT_TYPE, row: Any) -> dict[str
 def _template(context: ContextTypes.DEFAULT_TYPE) -> dict[str, Any]:
     return context.user_data.setdefault(
         "publisher_template_draft",
-        {"chat_id": None, "enabled": False, "reaction_keys": [], "link_text": "", "link_url": ""},
+        {
+            "chat_id": None,
+            "enabled": False,
+            "reaction_keys": [],
+            "link_text": "",
+            "link_url": "",
+            "copy_label": "",
+            "copy_text": "",
+        },
     )
 
 
@@ -193,6 +207,7 @@ def _template_channels_keyboard() -> InlineKeyboardMarkup:
 def _template_editor_keyboard(template: dict[str, Any]) -> InlineKeyboardMarkup:
     reactions = "، ".join(REACTIONS[key] for key in template["reaction_keys"]) or "غير محددين"
     link = template["link_text"] or "غير مضاف"
+    copy_label = template["copy_label"] or "غير مضاف"
     toggle = "⏸ إيقاف القالب" if template["enabled"] else "▶️ تشغيل القالب"
     return InlineKeyboardMarkup(
         [
@@ -204,6 +219,12 @@ def _template_editor_keyboard(template: dict[str, Any]) -> InlineKeyboardMarkup:
             [
                 InlineKeyboardButton(
                     f"زر الرابط: {link[:36]}", callback_data="pub:template_link"
+                )
+            ],
+            [
+                InlineKeyboardButton(
+                    f"زر النص القابل للنسخ: {copy_label[:28]}",
+                    callback_data="pub:template_copy",
                 )
             ],
             [InlineKeyboardButton(toggle, callback_data="pub:template_toggle")],
@@ -288,6 +309,8 @@ def _persist_template(template: dict[str, Any]) -> None:
         json.dumps(template["reaction_keys"][:2], ensure_ascii=False),
         template["link_text"],
         template["link_url"],
+        template["copy_text"],
+        template["copy_label"],
     )
 
 
@@ -299,6 +322,12 @@ def _options_keyboard(draft: dict[str, Any]) -> InlineKeyboardMarkup:
     preview = "✅ إلغاء معاينة الروابط" if draft["disable_preview"] else "▫️ معاينة الروابط"
     reactions = "✅ أزرار التفاعلات" if draft["reaction_keys"] else "➕ أزرار التفاعلات"
     link = "✅ زر رابط مضاف" if draft["buttons"] else "➕ إضافة زر رابط"
+    copy_button = draft.get("copy_button")
+    copy_state = (
+        f"✅ زر قابل للنسخ: {copy_button['label'][:24]}"
+        if copy_button
+        else "➕ إضافة زر نص قابل للنسخ"
+    )
     return InlineKeyboardMarkup(
         [
             [InlineKeyboardButton(text_state, callback_data="pub:add_text")],
@@ -311,6 +340,7 @@ def _options_keyboard(draft: dict[str, Any]) -> InlineKeyboardMarkup:
                 InlineKeyboardButton(reactions, callback_data="pub:reaction_menu"),
                 InlineKeyboardButton(link, callback_data="pub:add_button"),
             ],
+            [InlineKeyboardButton(copy_state, callback_data="pub:add_copy_button")],
             [InlineKeyboardButton("👁 معاينة الملخص", callback_data="pub:preview")],
             [InlineKeyboardButton("🚀 نشر المنشور", callback_data="pub:publish")],
             [InlineKeyboardButton("🔙 اختيار قناة أخرى", callback_data="pub:choose_channel")],
@@ -364,14 +394,40 @@ def _parse_url_buttons(raw: str) -> list[list[dict[str, str]]]:
     return rows
 
 
+def _parse_copy_button(raw: str) -> dict[str, str] | None:
+    value = raw.strip()
+    if value.lower() in {"لا", "بدون", "حذف", "none", "remove"}:
+        return None
+    if " - " not in value:
+        raise ValueError("اكتب الزر بهذه الصيغة: اسم الزر - النص أو الكود الذي سيُنسخ")
+    label, text = (part.strip() for part in value.split(" - ", 1))
+    if not label or not text:
+        raise ValueError("يجب إدخال اسم الزر والنص الذي سيُنسخ.")
+    if len(label) > 64:
+        raise ValueError("اسم الزر يجب ألا يتجاوز 64 حرفًا.")
+    if len(text) > 256:
+        raise ValueError("النص القابل للنسخ يجب ألا يتجاوز 256 حرفًا.")
+    return {"label": label, "text": text}
+
+
 def _keyboard_from_data(
     rows: list[list[dict[str, str]]],
     reaction_counts: dict[str, int] | None = None,
     reaction_keys: list[str] | None = None,
+    copy_button: dict[str, str] | None = None,
 ) -> InlineKeyboardMarkup | None:
     keyboard = [
         [InlineKeyboardButton(button["text"], url=button["url"]) for button in row] for row in rows
     ]
+    if copy_button and copy_button.get("label") and copy_button.get("text"):
+        keyboard.append(
+            [
+                InlineKeyboardButton(
+                    copy_button["label"],
+                    copy_text=CopyTextButton(text=copy_button["text"]),
+                )
+            ]
+        )
     if reaction_counts is not None and reaction_keys:
         keyboard.append(
             [
@@ -632,6 +688,15 @@ async def callback_router(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
             _cancel_keyboard(),
         )
         return TEMPLATE_WAIT_LINK
+    if data == "pub:template_copy":
+        await query.answer()
+        context.user_data["publisher_prompt_message_id"] = query.message.message_id
+        await _safe_edit(
+            query,
+            "أرسل البيانات بهذه الصيغة:\nاسم الزر - النص أو الكود الذي سيُنسخ\nأرسل «بدون» لحذف زر النسخ.",
+            _cancel_keyboard(),
+        )
+        return TEMPLATE_WAIT_COPY
     if data == "pub:template_toggle":
         template = _template(context)
         if not template["enabled"] and (
@@ -796,6 +861,15 @@ async def callback_router(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
         context.user_data["publisher_prompt_message_id"] = query.message.message_id
         await _safe_edit(query, "أرسل زر الرابط بهذه الصيغة: اسم الزر - https://example.com\nيمكن وضع عدة أزرار في الصف نفسه بفاصل ;، وكل صف في سطر. أرسل «بدون» للحذف.", _cancel_keyboard())
         return WAIT_BUTTON
+    if data == "pub:add_copy_button":
+        await query.answer()
+        context.user_data["publisher_prompt_message_id"] = query.message.message_id
+        await _safe_edit(
+            query,
+            "أرسل البيانات بهذه الصيغة:\nاسم الزر - النص أو الكود الذي سيُنسخ\nأرسل «بدون» لحذف زر النسخ.",
+            _cancel_keyboard(),
+        )
+        return WAIT_COPY_BUTTON
     if data == "pub:preview":
         media_count = len(draft["media"])
         summary = (
@@ -906,6 +980,24 @@ async def receive_button(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     return OPTIONS
 
 
+async def receive_copy_button(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    message = update.effective_message
+    try:
+        _draft(context)["copy_button"] = _parse_copy_button(message.text or "")
+    except ValueError as exc:
+        await _delete_input(message)
+        await _show_prompt_result(update, context, str(exc), _cancel_keyboard())
+        return WAIT_COPY_BUTTON
+    await _delete_input(message)
+    await _show_prompt_result(
+        update,
+        context,
+        "تم حفظ زر النص القابل للنسخ.",
+        _options_keyboard(_draft(context)),
+    )
+    return OPTIONS
+
+
 async def receive_template_link(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
     message = update.effective_message
     template = _template(context)
@@ -926,6 +1018,28 @@ async def receive_template_link(update: Update, context: ContextTypes.DEFAULT_TY
         update,
         context,
         "تم حفظ زر الرابط في قالب القناة.",
+        _template_editor_keyboard(template),
+    )
+    return TEMPLATE_EDITOR
+
+
+async def receive_template_copy(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    message = update.effective_message
+    template = _template(context)
+    try:
+        copy_button = _parse_copy_button(message.text or "")
+        template["copy_label"] = copy_button["label"] if copy_button else ""
+        template["copy_text"] = copy_button["text"] if copy_button else ""
+        _persist_template(template)
+    except ValueError as exc:
+        await _delete_input(message)
+        await _show_prompt_result(update, context, str(exc), _cancel_keyboard())
+        return TEMPLATE_WAIT_COPY
+    await _delete_input(message)
+    await _show_prompt_result(
+        update,
+        context,
+        "تم حفظ زر النص القابل للنسخ في قالب القناة.",
         _template_editor_keyboard(template),
     )
     return TEMPLATE_EDITOR
@@ -1022,7 +1136,10 @@ async def apply_publisher_template(update: Update, context: ContextTypes.DEFAULT
     else:
         return
     buttons = [[{"text": str(row["link_text"]), "url": str(row["link_url"])}]]
-    markup = _keyboard_from_data(buttons, {}, reaction_keys)
+    copy_button = None
+    if row["copy_label"] and row["copy_text"]:
+        copy_button = {"label": str(row["copy_label"]), "text": str(row["copy_text"])}
+    markup = _keyboard_from_data(buttons, {}, reaction_keys, copy_button)
     try:
         await context.bot.edit_message_reply_markup(
             chat_id=post.chat_id,
@@ -1066,6 +1183,7 @@ async def _publish(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
             draft["buttons"],
             {} if draft["reaction_keys"] else None,
             draft["reaction_keys"],
+            draft.get("copy_button"),
         )
         sent: Message | None = None
         media = draft["media"]
@@ -1177,11 +1295,13 @@ def build_publisher_conversation() -> ConversationHandler:
             WAIT_TEXT: [MessageHandler(owner_filter & filters.TEXT & ~filters.COMMAND, receive_text), callback],
             WAIT_MEDIA: [MessageHandler(owner_filter & (filters.PHOTO | filters.VIDEO), receive_media), callback],
             WAIT_BUTTON: [MessageHandler(owner_filter & filters.TEXT & ~filters.COMMAND, receive_button), callback],
+            WAIT_COPY_BUTTON: [MessageHandler(owner_filter & filters.TEXT & ~filters.COMMAND, receive_copy_button), callback],
             REACTION_MENU: [callback],
             TEMPLATE_MENU: [callback],
             TEMPLATE_EDITOR: [callback],
             TEMPLATE_REACTIONS: [callback],
             TEMPLATE_WAIT_LINK: [MessageHandler(owner_filter & filters.TEXT & ~filters.COMMAND, receive_template_link), callback],
+            TEMPLATE_WAIT_COPY: [MessageHandler(owner_filter & filters.TEXT & ~filters.COMMAND, receive_template_copy), callback],
             EDIT_POST_WAIT_LINK: [MessageHandler(owner_filter & filters.TEXT & ~filters.COMMAND, receive_edit_post_link), callback],
             EDIT_POST_MENU: [callback],
             EDIT_POST_REACTIONS: [callback],
