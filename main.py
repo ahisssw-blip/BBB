@@ -441,7 +441,9 @@ def main():
         .write_timeout(8)
         .pool_timeout(3)
         .get_updates_connect_timeout(5)
-        .get_updates_read_timeout(8)
+        # getUpdates is a long-polling connection; a short read timeout causes
+        # needless reconnects and can delay delivery of queued commands.
+        .get_updates_read_timeout(50)
         .get_updates_write_timeout(8)
         .get_updates_pool_timeout(3)
         .post_init(post_init)
@@ -462,15 +464,21 @@ def main():
         ChatMemberHandler(
             track_bot_channel,
             ChatMemberHandler.MY_CHAT_MEMBER,
+            block=False,
         )
     )
     app.add_handler(
-        MessageHandler(filters.UpdateType.CHANNEL_POST, auto_react_to_channel_post)
+        MessageHandler(
+            filters.UpdateType.CHANNEL_POST,
+            auto_react_to_channel_post,
+            block=False,
+        )
     )
     app.add_handler(
         ChatMemberHandler(
             handle_chat_member_update,
             ChatMemberHandler.CHAT_MEMBER,
+            block=False,
         )
     )
     app.add_handler(CallbackQueryHandler(handle_post_reaction, pattern=r"^pr:"))
@@ -523,17 +531,20 @@ def main():
             interval=15,
             first=5,
             name="cleanup-expired-payment-links",
+            job_kwargs={"max_instances": 1, "coalesce": True, "misfire_grace_time": 30},
         )
         app.job_queue.run_repeating(
             expire_due_offer_claims_job,
             interval=15,
             first=5,
             name="expire-due-offer-claims",
+            job_kwargs={"max_instances": 1, "coalesce": True, "misfire_grace_time": 30},
         )
         app.job_queue.run_repeating(
             cleanup_temp_broadcast_messages,
             interval=30,
             first=30,
+            job_kwargs={"max_instances": 1, "coalesce": True, "misfire_grace_time": 30},
         )
     logger.info("🚀 البوت v6.0 يعمل الآن بكافة التعديلات المطلوبة!")
     try:
@@ -545,6 +556,8 @@ def main():
                 "chat_member",
                 "channel_post",
             ],
+            timeout=50,
+            bootstrap_retries=3,
             drop_pending_updates=False,
         )
     finally:
