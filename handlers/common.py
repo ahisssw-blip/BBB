@@ -131,7 +131,9 @@ async def validate_broadcast_message(
 
 async def cleanup_temp_broadcast_messages(context: ContextTypes.DEFAULT_TYPE):
     now = datetime.datetime.now(datetime.timezone.utc).isoformat()
-    tasks = db_get_due_temp_message_deletions(now, limit=200)
+    # Process a bounded batch so a large backlog of old messages cannot occupy
+    # the Bot API connection pool and delay interactive updates.
+    tasks = db_get_due_temp_message_deletions(now, limit=25)
 
     for task in tasks:
         try:
