@@ -950,17 +950,24 @@ def user_activity_linked_channels_view(user_id: int, channels: list[dict]):
     if not channels:
         text += "لا توجد قنوات مرتبطة في إعدادات حظر القنوات.\n"
     else:
-        status_order = {"مشترك": 0, "غير مشترك": 1, "محظور": 2}
-        ordered_channels = sorted(
-            channels,
-            key=lambda channel: status_order.get(
-                str(channel.get("membership_status") or "تعذر التحقق"), 3
-            ),
+        sections = (
+            ("القنوات المشترك بها", "مشترك"),
+            ("القنوات غير المشترك بها", "غير مشترك"),
+            ("القنوات المحظور منها", "محظور"),
         )
-        for channel in channels:
-            title = channel.get("title") or channel.get("chat_id")
-            status = channel.get("membership_status") or "تعذر التحقق"
-            text += f"<b>◉ قناة {escape(str(title))}</b> — <b>{escape(str(status))}</b>\nـــــــــــــــــــــــــــــــــــــــــــــــــــــــــــــــــــــــــــــــــــــــ\n\n"
+        for heading, expected_status in sections:
+            text += f"<b>{heading}</b>\n"
+            matching = [
+                channel
+                for channel in channels
+                if str(channel.get("membership_status") or "") == expected_status
+            ]
+            if not matching:
+                text += "لا توجد\n\n"
+                continue
+            for channel in matching:
+                title = channel.get("title") or channel.get("chat_id")
+                text += f"◉ قناة {escape(str(title))}\nـــــــــــــــــــــــــــــــــــــــــــــــــــــــــــ\n\n"
     keyboard = [
         [InlineKeyboardButton("📨 كل رسائل البوت", callback_data=f"adm_activity:messages:{int(user_id)}:0")],
         [InlineKeyboardButton("📡 سجل دخول/خروج القنوات", callback_data=f"adm_activity:channels:{int(user_id)}:0")],
