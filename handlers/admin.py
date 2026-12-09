@@ -963,7 +963,7 @@ def user_activity_linked_channels_view(user_id: int, channels: list[dict]):
                 if str(channel.get("membership_status") or "") == expected_status
             ]
             if not matching:
-                text += "لا توجد\n\n◉"
+                text += "لا تـــوجـــد\n\n◉"
                 continue
             for channel in matching:
                 title = channel.get("title") or channel.get("chat_id")
