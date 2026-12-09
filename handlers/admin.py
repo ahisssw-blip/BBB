@@ -5,7 +5,14 @@ import secrets
 import hashlib
 import json
 from decimal import Decimal, InvalidOperation
-from telegram import MessageEntity, Update, InlineKeyboardButton, InlineKeyboardMarkup
+from telegram import (
+    MessageEntity,
+    Update,
+    InlineKeyboardButton,
+    InlineKeyboardMarkup,
+    ReplyKeyboardMarkup,
+    KeyboardButton,
+)
 from telegram.constants import ParseMode
 from telegram.error import BadRequest, TelegramError
 from telegram.ext import ContextTypes
@@ -59,6 +66,9 @@ from database import (
     db_count_pending_offer_payments,
     db_list_admin_audit,
     db_get_user_activity,
+    db_create_gift_code,
+    db_list_gift_requests,
+    db_decide_gift_request,
 )
 from handlers.payment import (
     GATEWAY_NAMES,
@@ -951,23 +961,23 @@ def user_activity_linked_channels_view(user_id: int, channels: list[dict]):
         text += "لا توجد قنوات مرتبطة في إعدادات حظر القنوات.\n"
     else:
         sections = (
-            ("الــقــنــوات الــمــشــتــرك بــهــا:", "مشترك"),
-            ("الــقــنــوات غــيــر الــمــشــتــرك بــهــا:", "غير مشترك"),
-            ("الــقــنــوات الــمــحــظــور مــنــهــا:", "محظور"),
+            ("القنوات المشترك بها", "مشترك"),
+            ("القنوات غير المشترك بها", "غير مشترك"),
+            ("القنوات المحظور منها", "محظور"),
         )
         for heading, expected_status in sections:
-            text += f"\nـــــــــــــــــــــــــــــــــــــــــــ\n\n<b>◉ {heading}</b>\n\n"
+            text += f"<b>{heading}</b>\n"
             matching = [
                 channel
                 for channel in channels
                 if str(channel.get("membership_status") or "") == expected_status
             ]
             if not matching:
-                text += "لا تـــوجـــد\n\n◉"
+                text += "لا توجد\n\n"
                 continue
             for channel in matching:
                 title = channel.get("title") or channel.get("chat_id")
-                text += f"قناة {escape(str(title))}\n"
+                text += f"قناة {escape(str(title))}\nــــ\n"
     keyboard = [
         [InlineKeyboardButton("📨 كل رسائل البوت", callback_data=f"adm_activity:messages:{int(user_id)}:0")],
         [InlineKeyboardButton("📡 سجل دخول/خروج القنوات", callback_data=f"adm_activity:channels:{int(user_id)}:0")],
@@ -1189,6 +1199,7 @@ def subscriptions_view(page: int = 0, status: str = "active", query: str = ""):
                 InlineKeyboardButton("🔎 بحث", callback_data="adm_sub:search"),
             ],
             [InlineKeyboardButton("🧹 مسح البحث", callback_data="adm_sub:clear_search")],
+            [InlineKeyboardButton("🎁 أكواد الاشتراك الهدية", callback_data="adm_gift:list")],
             [InlineKeyboardButton("🔙 رجوع", callback_data="adm_section:users")],
         ]
     )
@@ -1295,6 +1306,57 @@ async def _safe_edit_subscription_message(query, text, reply_markup=None):
 def _reset_subscription_navigation(context) -> None:
     """Discard stale snapshots after a subscription screen is rebuilt."""
     context.user_data.pop("admin_navigation_stack", None)
+
+
+def gift_requests_view() -> tuple[str, InlineKeyboardMarkup]:
+    rows = []
+    cards = []
+    for item in db_list_gift_requests("pending"):
+        name = " ".join(x for x in (item["first_name"], item["last_name"]) if x) or "بدون اسم"
+        cards.append(
+            f"🎁 <b>طلب #{int(item['id'])}</b> — {escape(name)}\n"
+            f"المستخدم: <code>{int(item['user_id'])}</code> | الكود: <code>{escape(item['code'])}</code>\n"
+            f"المدة: {int(item['duration_days'])} يوم"
+        )
+        rows.append([
+            InlineKeyboardButton("✅ قبول", callback_data=f"adm_gift:approve:{int(item['id'])}"),
+            InlineKeyboardButton("❌ رفض", callback_data=f"adm_gift:reject:{int(item['id'])}"),
+        ])
+    text = "🎁 <b>طلبات أكواد الاشتراك الهدية</b>\n\n" + ("\n\n────────────\n\n".join(cards) if cards else "لا توجد طلبات معلقة.")
+    rows.extend([
+        [InlineKeyboardButton("➕ إنشاء كود جديد", callback_data="adm_gift:create")],
+        [InlineKeyboardButton("🔙 إدارة الاشتراكات", callback_data="adm_sub:list:active:0")],
+    ])
+    return text, InlineKeyboardMarkup(rows)
+
+
+async def handle_gift_admin_input(update: Update, context: ContextTypes.DEFAULT_TYPE, text: str) -> bool:
+    action = context.user_data.get("admin_action")
+    if not isinstance(action, dict) or action.get("kind") != "gift":
+        return False
+    step = action.get("step")
+    if step == "code":
+        context.user_data["admin_action"] = {"kind": "gift", "step": "days", "code": text.strip()}
+        await update.message.reply_text("اختر نوع الاشتراك:", reply_markup=InlineKeyboardMarkup([
+            [InlineKeyboardButton("شهر (30 يوم)", callback_data="adm_gift:type:30"), InlineKeyboardButton("3 أشهر", callback_data="adm_gift:type:90")],
+            [InlineKeyboardButton("سنة", callback_data="adm_gift:type:365")],
+        ]))
+        return True
+    if step == "uses":
+        try:
+            uses = int(text.strip())
+            result = db_create_gift_code(action["code"], int(action["days"]), uses, update.effective_user.id)
+        except (ValueError, TypeError):
+            await update.message.reply_text("القيمة غير صالحة. أرسل عددًا صحيحًا أكبر من صفر.")
+            return True
+        context.user_data.pop("admin_action", None)
+        await update.message.reply_text(
+            f"✅ تم إنشاء كود الاشتراك الهدية.\n\nالكود: <code>{escape(result['code'])}</code>\nالمدة: {result['duration_days']} يوم\nعدد الأشخاص: {result['max_uses']}",
+            parse_mode=ParseMode.HTML,
+            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("طلبات الأكواد", callback_data="adm_gift:list")]]),
+        )
+        return True
+    return False
 
 
 async def handle_subscription_admin_input(
@@ -2007,6 +2069,60 @@ async def handle_admin_callback(update: Update, context: ContextTypes.DEFAULT_TY
         text, keyboard = _admin_section_view(section, update.effective_user.id)
         await query.edit_message_text(text, reply_markup=keyboard)
         return
+    if data.startswith("adm_gift:"):
+        parts = data.split(":")
+        action = parts[1] if len(parts) > 1 else ""
+        actor_id = update.effective_user.id
+        if action == "list":
+            text, keyboard = gift_requests_view()
+            await query.edit_message_text(text, reply_markup=keyboard, parse_mode=ParseMode.HTML)
+            return
+        if action == "create":
+            context.user_data["admin_action"] = {"kind": "gift", "step": "code"}
+            await query.edit_message_text(
+                "أرسل كود الهدية كما تريد (أحرف أو أرقام، وسيُحفظ بأحرف كبيرة).",
+                reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("إلغاء", callback_data="adm_gift:list")]]),
+            )
+            return
+        if action == "type" and len(parts) == 3:
+            context.user_data["admin_action"] = {
+                **context.user_data.get("admin_action", {}), "step": "uses", "days": int(parts[2])
+            }
+            await query.edit_message_text(
+                "أرسل عدد الأشخاص المسموح لهم باستخدام الكود.",
+                reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("إلغاء", callback_data="adm_gift:list")]]),
+            )
+            return
+        if action in {"approve", "reject"} and len(parts) == 3:
+            item = db_decide_gift_request(int(parts[2]), actor_id, action == "approve")
+            if not item:
+                await query.answer("تمت معالجة الطلب سابقًا.", show_alert=True)
+                return
+            if action == "approve":
+                db_grant_subscription_silently(int(item["user_id"]), actor_id, int(item["duration_days"]))
+                try:
+                    await context.bot.send_message(
+                        int(item["user_id"]),
+                        "✅ تم تفعيل اشتراكك عبر كود الهدية.\n\nلاستكمال الاشتراك، يرجى مشاركة رقم هاتفك ليتم التواصل معك.",
+                        reply_markup=ReplyKeyboardMarkup(
+                            [[KeyboardButton("📞 مشاركة رقم الهاتف", request_contact=True)]],
+                            resize_keyboard=True,
+                            one_time_keyboard=True,
+                        ),
+                    )
+                except TelegramError:
+                    logger.warning("Gift activation succeeded but notification failed for user %s", item["user_id"], exc_info=True)
+                notice = "✅ تمت الموافقة وتفعيل الاشتراك وإبلاغ المستخدم."
+            else:
+                try:
+                    await context.bot.send_message(int(item["user_id"]), "❌ تم رفض طلب الاشتراك عبر كود الهدية.")
+                except TelegramError:
+                    logger.warning("Gift rejection succeeded but notification failed for user %s", item["user_id"], exc_info=True)
+                notice = "❌ تم رفض الطلب وإبلاغ المستخدم."
+            await query.answer(notice)
+            text, keyboard = gift_requests_view()
+            await query.edit_message_text(text, reply_markup=keyboard, parse_mode=ParseMode.HTML)
+            return
     if data.startswith("adm_sub:"):
         parts = data.split(":")
         action = parts[1] if len(parts) > 1 else ""
