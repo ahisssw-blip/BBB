@@ -1176,7 +1176,12 @@ async def handle_contact(update: Update, context: ContextTypes.DEFAULT_TYPE):
     contact = update.message.contact
     if not user or not contact:
         return
-    if not (context.user_data.get("gift_waiting_phone") or db_has_approved_gift_request(user.id)):
+    subscription = db_get_subscription_status(user.id)
+    if not (
+        context.user_data.get("gift_waiting_phone")
+        or db_has_approved_gift_request(user.id)
+        or str(subscription.get("status") or "").lower() == "active"
+    ):
         return
     if not contact.user_id or int(contact.user_id) != int(user.id):
         await update.message.reply_text("يرجى استخدام الزر لمشاركة رقم هاتفك الشخصي.")
