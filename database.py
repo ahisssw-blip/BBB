@@ -2973,6 +2973,15 @@ def db_set_post_reaction(
         return {str(row[0]): int(row[1]) for row in rows}
 
 
+def db_get_post_reaction_counts(chat_id: int, message_id: int) -> dict[str, int]:
+    with db_lock:
+        rows = get_db().execute(
+            "SELECT reaction, COUNT(*) FROM post_reactions WHERE chat_id=? AND message_id=? GROUP BY reaction",
+            (int(chat_id), int(message_id)),
+        ).fetchall()
+        return {str(row[0]): int(row[1]) for row in rows}
+
+
 def db_save_channel_ban_report(
     report_id: str,
     admin_id: int,
