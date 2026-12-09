@@ -830,11 +830,13 @@ def _activity_identity(activity: dict) -> str:
         if value and value not in profiles:
             profiles.append(value)
     names = "، ".join(profiles[:12]) or name or "بدون اسم مسجل"
+    phone = str(user.get("phone") or "").strip()
     return (
         f"👤 <b>نشاط المستخدم</b>\n\n"
         f"الاسم الحالي: <b>{escape(name or 'بدون اسم')}</b>\n"
         f"الأسماء المسجلة: <b>{escape(names)}</b>\n"
         f"اليوزرنيم الحالي: <b>{escape(username)}</b>\n"
+        f"رقم الهاتف: <b>{escape(phone or 'غير مسجل')}</b>\n"
         f"ID: <code>{int(user['user_id'])}</code>\n"
         f"تاريخ الانضمام للبوت: <b>{_activity_time(user.get('join_date'))}</b>\n"
         f"آخر نشاط مسجل: <b>{_activity_time(user.get('last_seen'))}</b>\n"
