@@ -226,13 +226,21 @@ async def handle_chat_member_update(update, context):
     if not change or change.chat.type not in ("channel", "supergroup"):
         return
     new_member = change.new_chat_member
-    if new_member.status not in {"member", "administrator", "creator"}:
-        return
     old_member = change.old_chat_member
-    if old_member and old_member.status in {"member", "administrator", "creator"}:
-        return
     invite = getattr(change, "invite_link", None)
     invite_link = getattr(invite, "invite_link", None) if invite else None
+    db.db_record_channel_membership_event(
+        int(new_member.user.id),
+        int(change.chat.id),
+        str(getattr(change.chat, "title", "") or ""),
+        str(getattr(old_member, "status", "")),
+        str(getattr(new_member, "status", "")),
+        str(invite_link or ""),
+    )
+    if new_member.status not in {"member", "administrator", "creator"}:
+        return
+    if old_member and old_member.status in {"member", "administrator", "creator"}:
+        return
     if not invite_link:
         return
     with db.db_lock:
