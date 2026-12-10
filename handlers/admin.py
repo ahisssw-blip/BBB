@@ -836,7 +836,7 @@ def _activity_identity(activity: dict) -> str:
         f"👤 <b>نشاط المستخدم</b>\n\n"
         f"الاسم الحالي: <b>{escape(name or 'بدون اسم')}</b>\n"
         f"الأسماء المسجلة: <b>{escape(names)}</b>\n"
-        f"اليوزرنيم الحالي: <b>{escape(username)}</b>\n"
+        f"اليوزرنيم الحالي: <b><code>{escape(username)}</code></b>\n"
         f"رقم الهاتف: <b>{escape(phone or 'غير مسجل')}</b>\n"
         f"ID: <code>{int(user['user_id'])}</code>\n"
         f"تاريخ الانضمام للبوت: <b>{_activity_time(user.get('join_date'))}</b>\n"
