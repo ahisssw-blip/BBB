@@ -4457,6 +4457,40 @@ def db_create_offer_payment(
             raise
 
 
+def db_cancel_offer_payment_attempt(claim_id: int, user_id: int) -> bool:
+    """Cancel a user-editable offer payment attempt and reopen its claim."""
+    now = datetime.datetime.now(datetime.timezone.utc).isoformat()
+    with db_lock:
+        conn = get_db()
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            payment = conn.execute(
+                """SELECT id FROM offer_payments
+                   WHERE claim_id=? AND user_id=?
+                     AND status IN ('awaiting_txid','awaiting_admin_link','awaiting_external_payment')
+                   ORDER BY id DESC LIMIT 1""",
+                (int(claim_id), int(user_id)),
+            ).fetchone()
+            if not payment:
+                conn.rollback()
+                return False
+            conn.execute(
+                "UPDATE offer_payments SET status='cancelled',updated_at=? WHERE id=?",
+                (now, int(payment["id"])),
+            )
+            conn.execute(
+                """UPDATE offer_claims SET status='open'
+                   WHERE id=? AND user_id=?
+                     AND status IN ('awaiting_txid','awaiting_admin_link','awaiting_external_payment')""",
+                (int(claim_id), int(user_id)),
+            )
+            conn.commit()
+            return True
+        except Exception:
+            conn.rollback()
+            raise
+
+
 def db_get_offer_payment(payment_id: int) -> dict[str, Any] | None:
     with db_lock:
         conn = get_db()
