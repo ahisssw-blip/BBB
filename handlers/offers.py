@@ -55,6 +55,7 @@ from database import (
     db_retry_offer_expiration_notice,
     db_mark_user_blocked,
     db_attach_offer_visa_url,
+    db_cancel_offer_payment_attempt,
     db_get_subscription_status,
 )
 
@@ -817,13 +818,12 @@ async def offer_user_callback(
         if parts[1] == "refresh" and len(parts) == 3:
             claim_id = int(parts[2])
             active_claim_id = claim_id
+            await query.answer("✅ تم تحديث العرض.")
             claim = db_get_offer_claim(claim_id, user_id)
             if not claim:
-                await query.answer("العرض غير متاح.", show_alert=True)
                 return True
             context.user_data.pop("offer_waiting_payment_id", None)
             await _edit_user_claim_card(context, claim, None, query)
-            await query.answer("✅ تم تحديث العرض.")
             return True
         if parts[1] == "methods" and len(parts) == 3:
             claim_id = int(parts[2])
@@ -843,7 +843,37 @@ async def offer_user_callback(
                 await edit_offer_message(_expired_text())
                 await query.answer()
                 return True
-            await _edit_user_claim_card(context, claim, None, query)
+            if payment and payment.get("status") in {
+                "awaiting_txid",
+                "awaiting_admin_link",
+                "awaiting_external_payment",
+            }:
+                db_cancel_offer_payment_attempt(claim_id, user_id)
+                try:
+                    delete_message = getattr(query.message, "delete", None)
+                    if callable(delete_message):
+                        await delete_message()
+                    else:
+                        await context.bot.delete_message(
+                            chat_id=user_id,
+                            message_id=int(query.message.message_id),
+                        )
+                except TelegramError:
+                    logger.debug("Could not delete old offer payment card", exc_info=True)
+                refreshed_claim = db_get_offer_claim(claim_id, user_id) or claim
+                text, keyboard = _claim_card(refreshed_claim, None)
+                sent = await _send_offer_message(
+                    context,
+                    user_id,
+                    text,
+                    blocked_user_id=user_id,
+                    reply_markup=keyboard,
+                    parse_mode=ParseMode.HTML,
+                    disable_web_page_preview=True,
+                )
+                _record_offer_claim_view(claim_id, user_id, sent)
+            else:
+                await _edit_user_claim_card(context, claim, None, query)
             await query.answer()
             return True
         if parts[1] == "choose" and len(parts) == 4:
