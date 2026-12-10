@@ -3353,7 +3353,7 @@ async def handle_admin_callback(update: Update, context: ContextTypes.DEFAULT_TY
         }
         admin_text, user_text = labels[acceptance_type]
         await safe_send(context.bot, user_id, text=user_text, parse_mode=ParseMode.HTML)
-        if acceptance_type in {"full", "temporary", "partial"}:
+        if acceptance_type in {"full", "temporary"}:
             try:
                 await send_phone_confirmation(context.bot, user_id)
             except TelegramError:
