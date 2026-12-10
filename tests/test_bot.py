@@ -1896,7 +1896,7 @@ class BotIntegrationTests(unittest.TestCase):
         self.assertEqual(len(bot.sent), 2)
         self.assertIn("هذا الطلب لم يعد معلقًا", replay.edits[0][0])
 
-    def test_partial_acceptance_shows_processing_view_without_activation(self):
+    def test_partial_acceptance_shows_status_without_activation_or_phone_keyboard(self):
         user = FakeUser(1302, "Partial_User")
         database.db_upsert_user(user)
         payment_id, _ = database.db_insert_payment_if_new(user.id, "VIP", "usdt", "partial-approve")
@@ -1926,7 +1926,10 @@ class BotIntegrationTests(unittest.TestCase):
         asyncio.run(main.handle_text(amount_update, context))
         self.assertEqual(database.db_get_subscription_status(user.id)["status"], "pending")
         self.assertEqual(len(bot.sent), 1)
-        self.assertIn("قيد المعالجة", bot.sent[0][1]["text"])
+        self.assertIn("قيد إكمال الدفع", bot.sent[0][1]["text"])
+        self.assertIn("المبلغ المدفوع: <b>10 USD</b>", bot.sent[0][1]["text"])
+        self.assertIn("المبلغ المتبقي: <b>5 USD</b>", bot.sent[0][1]["text"])
+        self.assertFalse(hasattr(bot.sent[0][1]["reply_markup"], "inline_keyboard"))
         payment_status = database.db_get_subscription_status(user.id)["payment_status"]
         self.assertEqual(payment_status["paid_amount"], "10")
         self.assertEqual(payment_status["remaining_amount"], "5")
