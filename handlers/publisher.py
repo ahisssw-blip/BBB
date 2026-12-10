@@ -1111,6 +1111,11 @@ async def apply_publisher_template(update: Update, context: ContextTypes.DEFAULT
     post = update.channel_post
     if post is None or getattr(post, "media_group_id", None):
         return
+    # A post created through the publisher already contains its final keyboard.
+    # Do not let the automatic template handler replace a copy-text button (or
+    # any other deliberate buttons) a moment after Telegram displays the post.
+    if getattr(post, "reply_markup", None):
+        return
     try:
         row = db_get_publisher_template(int(post.chat_id))
     except sqlite3.OperationalError:
