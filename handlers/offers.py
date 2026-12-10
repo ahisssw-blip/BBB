@@ -1293,9 +1293,21 @@ async def _notify_user_offer_decision(
 ) -> None:
     title = html.escape(str(payment.get("offer_title") or "العرض"))
     if approved and acceptance_type == "partial":
-        currency = html.escape(str(payment.get("currency") or "USD"))
-        paid_amount = html.escape(str(payment.get("paid_amount") or "0"))
-        remaining_amount = html.escape(str(payment.get("remaining_amount") or "0"))
+        subscription = db_get_subscription_status(int(payment["user_id"]))
+        payment_status = subscription.get("payment_status") or {}
+        currency = html.escape(
+            str(payment.get("currency") or payment_status.get("currency") or "USD")
+        )
+        paid_amount = html.escape(
+            str(payment.get("paid_amount") or payment_status.get("paid_amount") or "0")
+        )
+        remaining_amount = html.escape(
+            str(
+                payment.get("remaining_amount")
+                or payment_status.get("remaining_amount")
+                or "0"
+            )
+        )
         text = (
             "📋 <b>حالة اشتراكك</b>\n\n"
             "الحالة: ⏳ <b>قيد إكمال الدفع</b>\n"
