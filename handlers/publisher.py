@@ -699,12 +699,11 @@ async def callback_router(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
         return TEMPLATE_WAIT_COPY
     if data == "pub:template_toggle":
         template = _template(context)
-        if not template["enabled"] and (
-            len(template["reaction_keys"]) != 2
-            or not template["link_text"]
-            or not template["link_url"]
-        ):
-            await query.answer("أضف زري تفاعل وزر رابط قبل تشغيل القالب.", show_alert=True)
+        has_link = bool(template["link_text"] and template["link_url"])
+        has_copy = bool(template["copy_label"] and template["copy_text"])
+        has_reactions = bool(template["reaction_keys"])
+        if not template["enabled"] and not (has_link or has_copy or has_reactions):
+            await query.answer("أضف زرًا واحدًا على الأقل قبل تشغيل القالب.", show_alert=True)
             return TEMPLATE_EDITOR
         template["enabled"] = db_toggle_publisher_template(int(template["chat_id"]))
         await query.answer("تم تحديث حالة القالب.")
@@ -1127,10 +1126,16 @@ async def apply_publisher_template(update: Update, context: ContextTypes.DEFAULT
         reaction_keys = json.loads(row["reaction_keys_json"] or "[]")
     except (TypeError, json.JSONDecodeError):
         return
-    if not isinstance(reaction_keys, list) or len(reaction_keys) != 2:
+    if not isinstance(reaction_keys, list):
         return
     reaction_keys = [key for key in reaction_keys if key in REACTIONS]
-    if len(reaction_keys) != 2 or not row["link_text"] or not row["link_url"]:
+    buttons = []
+    if row["link_text"] and row["link_url"]:
+        buttons = [[{"text": str(row["link_text"]), "url": str(row["link_url"])}]]
+    copy_button = None
+    if row["copy_label"] and row["copy_text"]:
+        copy_button = {"label": str(row["copy_label"]), "text": str(row["copy_text"])}
+    if not buttons and not copy_button and not reaction_keys:
         return
     if post.text:
         kind, text, caption, media_file_id = "text", post.text, "", ""
@@ -1140,10 +1145,6 @@ async def apply_publisher_template(update: Update, context: ContextTypes.DEFAULT
         kind, text, caption, media_file_id = "video", "", post.caption or "", post.video.file_id
     else:
         return
-    buttons = [[{"text": str(row["link_text"]), "url": str(row["link_url"])}]]
-    copy_button = None
-    if row["copy_label"] and row["copy_text"]:
-        copy_button = {"label": str(row["copy_label"]), "text": str(row["copy_text"])}
     markup = _keyboard_from_data(buttons, {}, reaction_keys, copy_button)
     try:
         await context.bot.edit_message_reply_markup(
