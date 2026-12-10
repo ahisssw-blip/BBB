@@ -10,6 +10,7 @@ from telegram import (
     Update,
     InlineKeyboardButton,
     InlineKeyboardMarkup,
+    ReplyKeyboardRemove,
 )
 from telegram.constants import ParseMode
 from telegram.error import BadRequest, TelegramError
@@ -1598,12 +1599,14 @@ async def handle_partial_payment_acceptance_input(
         context.bot,
         user_id,
         text=(
-            "⏳ <b>قيد المعالجة</b>\n\n"
-            f"تم تسجيل دفعة بقيمة <b>{escape(paid_amount)} {escape(currency)}</b>.\n"
+            "📋 <b>حالة اشتراكك</b>\n\n"
+            "الحالة: ⏳ <b>قيد إكمال الدفع</b>\n\n"
+            f"المبلغ المدفوع: <b>{escape(paid_amount)} {escape(currency)}</b>.\n"
             f"المبلغ المتبقي: <b>{escape(remaining_amount)} {escape(currency)}</b>.\n"
             "لإكمال الاشتراك تواصل مع إدارة البوت."
         ),
         parse_mode=ParseMode.HTML,
+        reply_markup=ReplyKeyboardRemove(),
     )
     result = f"⏳ تم قبول الدفعة جزئيًا للمستخدم {user_id} وتسجيل المبلغ المتبقي."
     if decision.get("source") == "notice":
