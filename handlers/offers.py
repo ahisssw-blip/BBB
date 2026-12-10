@@ -1314,7 +1314,7 @@ async def _notify_user_offer_decision(
             reply_markup=keyboard,
             disable_web_page_preview=True,
         )
-        if approved:
+        if approved and acceptance_type != "partial":
             try:
                 await send_phone_confirmation(context.bot, int(payment["user_id"]))
             except TelegramError:
