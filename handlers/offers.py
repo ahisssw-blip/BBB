@@ -12,7 +12,7 @@ import sqlite3
 from decimal import Decimal, InvalidOperation
 from urllib.parse import urlparse
 
-from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
+from telegram import InlineKeyboardButton, InlineKeyboardMarkup, ReplyKeyboardRemove, Update
 from telegram.constants import ParseMode
 from telegram.error import BadRequest, Forbidden, TelegramError, TimedOut
 from telegram.ext import ContextTypes
@@ -1293,10 +1293,18 @@ async def _notify_user_offer_decision(
 ) -> None:
     title = html.escape(str(payment.get("offer_title") or "العرض"))
     if approved and acceptance_type == "partial":
-        text = f"⏳ تم قبول دفعتك جزئيًا لعرض:\n <b>{title}</b>، واشتراكك الآن قيد المعالجة حتى إكمال الدفع."
-        keyboard = InlineKeyboardMarkup(
-            [[InlineKeyboardButton("⏳ قيد المعالجة", callback_data="subscription_pending")]]
+        currency = html.escape(str(payment.get("currency") or "USD"))
+        paid_amount = html.escape(str(payment.get("paid_amount") or "0"))
+        remaining_amount = html.escape(str(payment.get("remaining_amount") or "0"))
+        text = (
+            "📋 <b>حالة اشتراكك</b>\n\n"
+            "الحالة: ⏳ <b>قيد إكمال الدفع</b>\n"
+            f"العرض: <b>{title}</b>\n\n"
+            f"المبلغ المدفوع: <b>{paid_amount} {currency}</b>\n"
+            f"المبلغ المتبقي: <b>{remaining_amount} {currency}</b>\n\n"
+            "لإكمال الاشتراك تواصل مع إدارة البوت."
         )
+        keyboard = ReplyKeyboardRemove()
     elif approved:
         text = f"✅ تمت الموافقة على دفعتك لعرض:\n <b>{title}</b> وتم تفعيل اشتراكك بنجاح.\n\nاضغط الزر لفتح قائمة القنوات الخاصة."
         keyboard = InlineKeyboardMarkup(
