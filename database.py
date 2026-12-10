@@ -6247,7 +6247,9 @@ def db_redeem_gift_code(code: str, user_id: int) -> tuple[str, dict[str, Any] | 
             raise
 
 
-def db_list_gift_requests(status: str = "pending", limit: int = 50) -> list[sqlite3.Row]:
+def db_list_gift_requests(
+    status: str = "pending", limit: int = 50, offset: int = 0
+) -> list[sqlite3.Row]:
     if status not in {"pending", "approved", "rejected"}:
         raise ValueError("Unsupported gift request status")
     with db_lock:
@@ -6255,8 +6257,8 @@ def db_list_gift_requests(status: str = "pending", limit: int = 50) -> list[sqli
             """SELECT r.*,c.duration_days,c.max_uses,u.username,u.first_name,u.last_name
                FROM gift_subscription_requests r JOIN gift_subscription_codes c ON c.code=r.code
                LEFT JOIN users u ON u.user_id=r.user_id
-               WHERE r.status=? ORDER BY r.id LIMIT ?""",
-            (status, max(1, min(int(limit), 500))),
+               WHERE r.status=? ORDER BY r.id LIMIT ? OFFSET ?""",
+            (status, max(1, min(int(limit), 500)), max(0, int(offset))),
         ).fetchall()
 
 
@@ -6309,6 +6311,33 @@ def db_decide_gift_request(request_id: int, actor_id: int, approved: bool) -> di
             )
             conn.commit()
             return dict(row)
+        except Exception:
+            conn.rollback()
+            raise
+
+
+def db_approve_all_gift_requests(actor_id: int) -> list[dict[str, Any]]:
+    """Approve all currently pending gift requests atomically and return their details."""
+    now = datetime.datetime.now(datetime.timezone.utc).isoformat()
+    with db_lock:
+        conn = get_db()
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            rows = conn.execute(
+                """SELECT r.*,c.duration_days
+                   FROM gift_subscription_requests r
+                   JOIN gift_subscription_codes c ON c.code=r.code
+                   WHERE r.status='pending' ORDER BY r.id"""
+            ).fetchall()
+            if rows:
+                conn.execute(
+                    """UPDATE gift_subscription_requests
+                       SET status='approved',decided_at=?,decided_by=?
+                       WHERE status='pending'""",
+                    (now, int(actor_id)),
+                )
+            conn.commit()
+            return [dict(row) for row in rows]
         except Exception:
             conn.rollback()
             raise
