@@ -1214,8 +1214,12 @@ class BotIntegrationTests(unittest.TestCase):
 
         asyncio.run(_notify_user_offer_decision(SimpleNamespace(bot=bot), payment, True))
 
-        self.assertEqual(len(bot.sent), 1)
+        self.assertEqual(len(bot.sent), 2)
         self.assertIn("تم تفعيل اشتراكك بنجاح", bot.sent[0][1]["text"])
+        self.assertEqual(
+            bot.sent[1][1]["reply_markup"].keyboard[0][0].text,
+            "تــأكــيــد",
+        )
         buttons = [
             button for row in bot.sent[0][1]["reply_markup"].inline_keyboard for button in row
         ]
@@ -1880,12 +1884,16 @@ class BotIntegrationTests(unittest.TestCase):
         )
         update.callback_query = FakeQuery(full_choice.callback_data)
         asyncio.run(main.handle_callback(update, context))
-        self.assertEqual(len(bot.sent), 1)
+        self.assertEqual(len(bot.sent), 2)
+        self.assertEqual(
+            bot.sent[1][1]["reply_markup"].keyboard[0][0].text,
+            "تــأكــيــد",
+        )
         self.assertIn("الموافقة الكاملة", update.callback_query.edits[0][0])
         replay = FakeQuery(f"adm_pay_ok:{payment_id}:1301:notice")
         update.callback_query = replay
         asyncio.run(main.handle_callback(update, context))
-        self.assertEqual(len(bot.sent), 1)
+        self.assertEqual(len(bot.sent), 2)
         self.assertIn("هذا الطلب لم يعد معلقًا", replay.edits[0][0])
 
     def test_partial_acceptance_shows_processing_view_without_activation(self):
