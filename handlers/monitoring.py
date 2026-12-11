@@ -17,9 +17,15 @@ from database import (
     db_list_logged_messages,
     db_log_message,
 )
+from background_jobs import (
+    enqueue_admin_notification,
+    enqueue_attachment_copy,
+    enqueue_message_delete,
+)
 
 logger = logging.getLogger(__name__)
 PAGE_SIZE = 7
+MAX_STORED_MESSAGE_LENGTH = 4000
 MESSAGE_TYPE_LABELS = {
     "text": "نص",
     "forwarded": "رسالة معاد توجيهها",
@@ -92,7 +98,7 @@ def message_content(message) -> tuple[str, str]:
     content = str(getattr(message, "text", None) or getattr(message, "caption", None) or "").strip()
     if not content:
         content = f"[مرفق: {MESSAGE_TYPE_LABELS.get(kind, 'رسالة أخرى')}]"
-    return content, kind
+    return content[:MAX_STORED_MESSAGE_LENGTH], kind
 
 
 def _message_keyboard(user_id: int, banned: bool) -> InlineKeyboardMarkup:
@@ -108,16 +114,7 @@ def _message_keyboard(user_id: int, banned: bool) -> InlineKeyboardMarkup:
     )
 
 
-async def _delete_source_message(message) -> None:
-    try:
-        await message.delete()
-    except TelegramError:
-        logger.info(
-            "Monitored user message was saved, but Telegram did not allow deletion", exc_info=True
-        )
-
-
-async def _copy_attachment_to_admins(update, context, user, kind: str) -> None:
+def _queue_attachment_copies(update, kind: str) -> None:
     message = getattr(update, "effective_message", None) or getattr(update, "message", None)
     if kind in {"text", "forwarded", "unknown"} or message is None:
         return
@@ -125,16 +122,26 @@ async def _copy_attachment_to_admins(update, context, user, kind: str) -> None:
     if chat is None:
         return
     for admin_id in ADMIN_IDS:
-        try:
-            await context.bot.copy_message(
-                chat_id=admin_id,
-                from_chat_id=chat.id,
-                message_id=message.message_id,
-            )
-        except (TelegramError, AttributeError):
-            logger.info(
-                "Could not copy monitored attachment to admin_id=%s", admin_id, exc_info=True
-            )
+        enqueue_attachment_copy(int(admin_id), int(chat.id), int(message.message_id))
+
+
+async def _copy_attachment_to_admins(update, context, user, kind: str) -> None:
+    """Backward-compatible async wrapper; actual Telegram work is queued."""
+    if getattr(context, "application", None) is None:
+        message = getattr(update, "effective_message", None) or getattr(update, "message", None)
+        chat = getattr(update, "effective_chat", None)
+        if kind not in {"text", "forwarded", "unknown"} and message is not None and chat is not None:
+            for admin_id in ADMIN_IDS:
+                try:
+                    await context.bot.copy_message(
+                        chat_id=admin_id,
+                        from_chat_id=chat.id,
+                        message_id=message.message_id,
+                    )
+                except (TelegramError, AttributeError):
+                    logger.info("Could not copy compatibility attachment", exc_info=True)
+        return
+    _queue_attachment_copies(update, kind)
 
 
 async def capture_user_message(
@@ -159,27 +166,40 @@ async def capture_user_message(
         content,
         stored_type,
     )
+    message_chat = getattr(getattr(update, "effective_chat", None), "id", None)
+    message_id = getattr(message, "message_id", None)
+    durable_worker_available = getattr(context, "application", None) is not None
     if notify_admins:
         safe_name = escape_markdown(user.first_name or "مستخدم", version=2)
         safe_content = escape_markdown(content[:3000], version=2)
-        keyboard = _message_keyboard(int(user.id), False)
         for admin_id in ADMIN_IDS:
+            notification_text = (
+                f"👁 *رسالة من:* {safe_name} — ID {user.id}\n💬 {safe_content}"
+            )
+            if durable_worker_available:
+                enqueue_admin_notification(int(admin_id), int(user.id), notification_text)
+            else:
+                try:
+                    await context.bot.send_message(
+                        chat_id=admin_id,
+                        text=notification_text,
+                        reply_markup=_message_keyboard(int(user.id), False),
+                        parse_mode="MarkdownV2",
+                    )
+                except TelegramError:
+                    logger.exception("Compatibility admin notification failed")
+        if durable_worker_available:
+            _queue_attachment_copies(update, kind)
+        else:
+            await _copy_attachment_to_admins(update, context, user, kind)
+    if delete_original and message_chat is not None and message_id is not None:
+        if durable_worker_available:
+            enqueue_message_delete(int(message_chat), int(message_id))
+        else:
             try:
-                await context.bot.send_message(
-                    chat_id=admin_id,
-                    text=f"👁 *رسالة من:* {safe_name} — ID {user.id}\n💬 {safe_content}",
-                    reply_markup=keyboard,
-                    parse_mode="MarkdownV2",
-                )
+                await message.delete()
             except TelegramError:
-                logger.exception(
-                    "Unable to notify admin_id=%s about monitored message_id=%s",
-                    admin_id,
-                    record_id,
-                )
-        await _copy_attachment_to_admins(update, context, user, kind)
-    if delete_original and message is not None:
-        await _delete_source_message(message)
+                logger.info("Compatibility message deletion failed", exc_info=True)
     return record_id
 
 
