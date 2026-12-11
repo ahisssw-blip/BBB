@@ -57,7 +57,11 @@ from utils.anti_spam import (
     spam_warned,
     SPAM_MUTE_SECONDS,
 )
-from database import db_get_publisher_channels, db_upsert_linked_channel
+from database import (
+    db_cleanup_logged_messages,
+    db_get_publisher_channels,
+    db_upsert_linked_channel,
+)
 from handlers.publisher import (
     apply_publisher_template,
     build_publisher_conversation,
@@ -70,6 +74,7 @@ from handlers.referrals import (
     referral_channel_notification_job,
     referral_membership_check_job,
 )
+from background_jobs import run_background_jobs
 
 __all__ = [
     "ADMIN_IDS",
@@ -362,6 +367,10 @@ async def post_init(application):
             when=0,
             name="resume-broadcasts",
         )
+    application.create_task(
+        run_background_jobs(application.bot),
+        name="durable-background-worker",
+    )
 
 
 async def track_bot_channel(update, context):
@@ -422,6 +431,11 @@ async def auto_react_to_channel_post(update, context):
 
 async def cleanup_spam_trackers_job(context):
     cleanup_spam_trackers()
+
+
+async def cleanup_logged_messages_job(context):
+    """Delete a bounded batch of old monitoring records outside message handling."""
+    db_cleanup_logged_messages()
 
 
 async def resume_broadcasts_job(context):
@@ -510,23 +524,40 @@ def main():
     )
 
     if app.job_queue:
-        app.job_queue.run_repeating(backup_database, interval=21600, first=10)
+        app.job_queue.run_repeating(
+            backup_database,
+            interval=21600,
+            first=10,
+            name="database-backup",
+            job_kwargs={"max_instances": 1, "coalesce": True, "misfire_grace_time": 60},
+        )
         app.job_queue.run_repeating(
             cleanup_spam_trackers_job,
             interval=600,
             first=600,
+            name="cleanup-spam-trackers",
+            job_kwargs={"max_instances": 1, "coalesce": True, "misfire_grace_time": 30},
+        )
+        app.job_queue.run_repeating(
+            cleanup_logged_messages_job,
+            interval=21600,
+            first=900,
+            name="cleanup-logged-messages",
+            job_kwargs={"max_instances": 1, "coalesce": True, "misfire_grace_time": 60},
         )
         app.job_queue.run_repeating(
             referral_membership_check_job,
             interval=600,
             first=600,
             name="referral-membership-check",
+            job_kwargs={"max_instances": 1, "coalesce": True, "misfire_grace_time": 30},
         )
         app.job_queue.run_repeating(
             referral_channel_notification_job,
             interval=60,
             first=10,
             name="referral-channel-notifications",
+            job_kwargs={"max_instances": 1, "coalesce": True, "misfire_grace_time": 30},
         )
         app.job_queue.run_repeating(
             cleanup_expired_payment_links_job,
