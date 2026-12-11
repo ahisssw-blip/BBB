@@ -71,6 +71,8 @@ from database import (
     db_count_gift_requests,
     db_decide_gift_request,
     db_approve_all_gift_requests,
+    db_get_monitoring_enabled,
+    db_set_monitoring_enabled,
 )
 from handlers.payment import (
     GATEWAY_NAMES,
@@ -802,7 +804,13 @@ def _admin_section_view(section: str, user_id: int):
         "tools": (
             "🧰 أدوات الإدارة",
             "الأدوات التشغيلية والإجراءات الأقل استخداماً:",
-            [("💾 نسخة احتياطية فورية", "adm_backup")],
+            [
+                (
+                    f"👁 وضع المراقبة: {'مفعّل' if db_get_monitoring_enabled() else 'معطّل'}",
+                    "adm_monitoring:toggle",
+                ),
+                ("💾 نسخة احتياطية فورية", "adm_backup"),
+            ],
         ),
     }
     if section not in sections:
@@ -2503,6 +2511,14 @@ async def handle_admin_callback(update: Update, context: ContextTypes.DEFAULT_TY
                 [[InlineKeyboardButton("🔙 لوحة الإدارة", callback_data="adm_main")]]
             ),
         )
+        return
+    if data == "adm_monitoring:toggle":
+        enabled = db_set_monitoring_enabled(not db_get_monitoring_enabled())
+        text, keyboard = _admin_section_view("tools", update.effective_user.id)
+        await query.edit_message_text(
+            text, reply_markup=keyboard, parse_mode=ParseMode.MARKDOWN
+        )
+        await query.answer(f"وضع المراقبة {'مفعّل' if enabled else 'معطّل'}.")
         return
     if data.startswith(
         ("adm_monitored:", "adm_tickets:", "adm_ticket:", "adm_conversations:", "adm_conversation:")
