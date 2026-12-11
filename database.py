@@ -16,6 +16,8 @@ logger = logging.getLogger(__name__)
 db_lock = threading.RLock()
 _connection: sqlite3.Connection | None = None
 MAX_TXID_LENGTH = 256
+MAX_LOGGED_MESSAGE_LENGTH = 4000
+MONITORED_MESSAGE_RETENTION_DAYS = 90
 
 
 def _rollback_open_transaction_on_error(func):
@@ -227,6 +229,20 @@ def init_db() -> None:
                 setting_value TEXT NOT NULL DEFAULT '',
                 updated_at TEXT NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS background_jobs (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                job_type TEXT NOT NULL,
+                payload_json TEXT NOT NULL DEFAULT '{}',
+                unique_key TEXT UNIQUE,
+                status TEXT NOT NULL DEFAULT 'pending',
+                attempts INTEGER NOT NULL DEFAULT 0,
+                run_after TEXT NOT NULL,
+                locked_at TEXT,
+                last_error TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_background_jobs_ready
+                ON background_jobs(status, run_after, id);
             CREATE TABLE IF NOT EXISTS subscription_events (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 user_id INTEGER NOT NULL,
@@ -392,6 +408,26 @@ def init_db() -> None:
                 msg_type TEXT DEFAULT 'text',
                 created_at TEXT
             );
+            CREATE INDEX IF NOT EXISTS idx_messages_log_user_created
+                ON messages_log(user_id, created_at DESC);
+            CREATE INDEX IF NOT EXISTS idx_messages_log_created
+                ON messages_log(created_at DESC);
+            CREATE INDEX IF NOT EXISTS idx_users_username
+                ON users(username);
+            CREATE INDEX IF NOT EXISTS idx_users_last_seen
+                ON users(last_seen);
+            CREATE INDEX IF NOT EXISTS idx_subscriptions_user_status
+                ON subscriptions(user_id, status);
+            CREATE INDEX IF NOT EXISTS idx_subscriptions_status_expiry
+                ON subscriptions(status, expires_at);
+            CREATE INDEX IF NOT EXISTS idx_gift_requests_user_status
+                ON gift_subscription_requests(user_id, status);
+            CREATE INDEX IF NOT EXISTS idx_gift_requests_code_status
+                ON gift_subscription_requests(code, status);
+            CREATE INDEX IF NOT EXISTS idx_gift_requests_created
+                ON gift_subscription_requests(created_at);
+            CREATE INDEX IF NOT EXISTS idx_offers_status_expiry
+                ON offers(status, expires_at);
             CREATE TABLE IF NOT EXISTS broadcast_log (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 admin_id INTEGER,
@@ -414,6 +450,8 @@ def init_db() -> None:
                 message_id INTEGER NOT NULL,
                 delete_at TEXT NOT NULL
             );
+            CREATE INDEX IF NOT EXISTS idx_temp_deletions_due
+                ON temp_broadcast_deletions(delete_at, id);
             CREATE TABLE IF NOT EXISTS linked_channels (
                 chat_id INTEGER PRIMARY KEY,
                 title TEXT NOT NULL DEFAULT '',
@@ -1253,6 +1291,7 @@ def db_log_message(
     user_id: int, username: str, first_name: str, message: str, msg_type: str = "text"
 ) -> int:
     now = datetime.datetime.now(datetime.timezone.utc).isoformat()
+    message = str(message or "")[:MAX_LOGGED_MESSAGE_LENGTH]
     with db_lock:
         conn = get_db()
         cursor = conn.execute(
@@ -1261,6 +1300,27 @@ def db_log_message(
         )
         conn.commit()
         return int(cursor.lastrowid)
+
+
+def db_cleanup_logged_messages(
+    retention_days: int = MONITORED_MESSAGE_RETENTION_DAYS,
+    limit: int = 1000,
+) -> int:
+    """Delete a bounded batch of old monitoring records outside message handling."""
+    retention_days = max(1, int(retention_days))
+    limit = max(1, min(int(limit), 5000))
+    cutoff = (
+        datetime.datetime.now(datetime.timezone.utc)
+        - datetime.timedelta(days=retention_days)
+    ).isoformat()
+    with db_lock:
+        conn = get_db()
+        cursor = conn.execute(
+            "DELETE FROM messages_log WHERE created_at < ? LIMIT ?",
+            (cutoff, limit),
+        )
+        conn.commit()
+        return max(0, int(cursor.rowcount))
 
 
 def db_count_logged_messages(query: str = "") -> int:
@@ -2228,8 +2288,9 @@ def db_insert_temporary_payment_if_new(
             raise
 
 
-def db_get_expired_temporary_payment_links() -> list[dict[str, Any]]:
+def db_get_expired_temporary_payment_links(limit: int = 100) -> list[dict[str, Any]]:
     now = _payment_utc_now().isoformat()
+    limit = max(1, min(int(limit), 500))
     with db_lock:
         rows = (
             get_db()
@@ -2247,8 +2308,8 @@ def db_get_expired_temporary_payment_links() -> list[dict[str, Any]]:
                            )
                        )
                    )
-               )""",
-                (now,),
+               ) ORDER BY expires_at, token_hash LIMIT ?""",
+                (now, limit),
             )
             .fetchall()
         )
@@ -6279,6 +6340,102 @@ def db_set_monitoring_enabled(enabled: bool) -> bool:
         )
         conn.commit()
     return bool(enabled)
+
+
+def db_enqueue_background_job(
+    job_type: str,
+    payload: dict[str, Any],
+    *,
+    unique_key: str | None = None,
+    run_after: str | None = None,
+) -> int | None:
+    now = datetime.datetime.now(datetime.timezone.utc).isoformat()
+    with db_lock:
+        conn = get_db()
+        cursor = conn.execute(
+            """INSERT OR IGNORE INTO background_jobs
+               (job_type,payload_json,unique_key,run_after,created_at)
+               VALUES (?,?,?,?,?)""",
+            (
+                str(job_type),
+                json.dumps(payload, ensure_ascii=False, separators=(",", ":")),
+                unique_key,
+                run_after or now,
+                now,
+            ),
+        )
+        conn.commit()
+        return int(cursor.lastrowid) if cursor.rowcount else None
+
+
+def db_claim_background_jobs(limit: int = 25) -> list[dict[str, Any]]:
+    now = datetime.datetime.now(datetime.timezone.utc)
+    now_text = now.isoformat()
+    stale_before = (now - datetime.timedelta(minutes=10)).isoformat()
+    with db_lock:
+        conn = get_db()
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            conn.execute(
+                """UPDATE background_jobs
+                   SET status='pending',locked_at=NULL
+                   WHERE status='running' AND locked_at < ?""",
+                (stale_before,),
+            )
+            rows = conn.execute(
+                """SELECT * FROM background_jobs
+                   WHERE status='pending' AND run_after <= ?
+                   ORDER BY id LIMIT ?""",
+                (now_text, max(1, min(int(limit), 100))),
+            ).fetchall()
+            for row in rows:
+                conn.execute(
+                    "UPDATE background_jobs SET status='running',locked_at=? WHERE id=?",
+                    (now_text, int(row["id"])),
+                )
+            conn.commit()
+            return [dict(row) for row in rows]
+        except Exception:
+            conn.rollback()
+            raise
+
+
+def db_complete_background_job(job_id: int) -> None:
+    with db_lock:
+        conn = get_db()
+        conn.execute("DELETE FROM background_jobs WHERE id=?", (int(job_id),))
+        conn.commit()
+
+
+def db_fail_background_job(job_id: int, error: str, max_attempts: int = 8) -> None:
+    now = datetime.datetime.now(datetime.timezone.utc)
+    with db_lock:
+        conn = get_db()
+        row = conn.execute(
+            "SELECT attempts FROM background_jobs WHERE id=?", (int(job_id),)
+        ).fetchone()
+        attempts = int(row[0]) + 1 if row else max_attempts
+        if attempts >= max_attempts:
+            conn.execute(
+                """UPDATE background_jobs
+                   SET status='failed',attempts=?,last_error=?,locked_at=NULL
+                   WHERE id=?""",
+                (attempts, str(error)[:500], int(job_id)),
+            )
+        else:
+            delay = min(300, 2 ** min(attempts, 8))
+            conn.execute(
+                """UPDATE background_jobs
+                   SET status='pending',attempts=?,run_after=?,last_error=?,locked_at=NULL
+                   WHERE id=?""",
+                (
+                    attempts,
+                    (now + datetime.timedelta(seconds=delay)).isoformat(),
+                    str(error)[:500],
+                    int(job_id),
+                ),
+            )
+        conn.commit()
 
 
 def db_list_gift_requests(
