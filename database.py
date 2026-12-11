@@ -222,6 +222,11 @@ def init_db() -> None:
                 details_json TEXT NOT NULL DEFAULT '{}',
                 created_at TEXT NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS bot_settings (
+                setting_key TEXT PRIMARY KEY,
+                setting_value TEXT NOT NULL DEFAULT '',
+                updated_at TEXT NOT NULL
+            );
             CREATE TABLE IF NOT EXISTS subscription_events (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 user_id INTEGER NOT NULL,
@@ -6212,8 +6217,10 @@ def db_create_gift_code(code: str, duration_days: int, max_uses: int, actor_id: 
     return {"code": code, "duration_days": int(duration_days), "max_uses": int(max_uses)}
 
 
-def db_redeem_gift_code(code: str, user_id: int) -> tuple[str, dict[str, Any] | None]:
-    """Reserve one seat atomically and create one pending request per user/code."""
+def db_redeem_gift_code(
+    code: str, user_id: int, actor_id: int | None = None
+) -> tuple[str, dict[str, Any] | None]:
+    """Reserve one seat atomically and create an immediately approved request."""
     code = " ".join(str(code or "").upper().split())
     now = datetime.datetime.now(datetime.timezone.utc).isoformat()
     with db_lock:
@@ -6236,8 +6243,10 @@ def db_redeem_gift_code(code: str, user_id: int) -> tuple[str, dict[str, Any] | 
                 conn.rollback()
                 return "full", dict(gift)
             conn.execute(
-                "INSERT INTO gift_subscription_requests(code,user_id,created_at) VALUES (?,?,?)",
-                (code, int(user_id), now),
+                """INSERT INTO gift_subscription_requests
+                   (code,user_id,status,created_at,decided_at,decided_by)
+                   VALUES (?,?,'approved',?,?,?)""",
+                (code, int(user_id), now, now, int(actor_id or user_id)),
             )
             conn.execute("UPDATE gift_subscription_codes SET used_count=used_count+1 WHERE code=?", (code,))
             conn.commit()
@@ -6245,6 +6254,31 @@ def db_redeem_gift_code(code: str, user_id: int) -> tuple[str, dict[str, Any] | 
         except Exception:
             conn.rollback()
             raise
+
+
+def db_get_monitoring_enabled() -> bool:
+    """Return whether ordinary user messages are forwarded to administrators."""
+    with db_lock:
+        row = get_db().execute(
+            "SELECT setting_value FROM bot_settings WHERE setting_key='monitoring_enabled'"
+        ).fetchone()
+        return True if row is None else str(row[0]).strip() != "0"
+
+
+def db_set_monitoring_enabled(enabled: bool) -> bool:
+    now = datetime.datetime.now(datetime.timezone.utc).isoformat()
+    value = "1" if enabled else "0"
+    with db_lock:
+        conn = get_db()
+        conn.execute(
+            """INSERT INTO bot_settings(setting_key,setting_value,updated_at)
+               VALUES ('monitoring_enabled',?,?)
+               ON CONFLICT(setting_key) DO UPDATE SET
+                   setting_value=excluded.setting_value,updated_at=excluded.updated_at""",
+            (value, now),
+        )
+        conn.commit()
+    return bool(enabled)
 
 
 def db_list_gift_requests(
