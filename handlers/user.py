@@ -36,9 +36,11 @@ from database import (
     db_get_variable_payment_details,
     db_get_subscription_status,
     db_redeem_gift_code,
+    db_grant_subscription_silently,
     db_save_user_phone,
     db_has_approved_gift_request,
     db_record_gift_phone,
+    db_get_monitoring_enabled,
 )
 from handlers.admin import (
     handle_admin_callback,
@@ -57,6 +59,7 @@ from handlers.common import (
     run_broadcast,
     safe_edit_message_text,
     safe_send,
+    send_phone_confirmation,
 )
 from handlers.referrals import (
     REFERRAL_START_PAYLOAD,
@@ -81,6 +84,7 @@ from handlers.monitoring import (
     capture_user_message,
     handle_monitored_search_input,
     message_kind,
+    monitoring_notice_due,
 )
 from handlers.offers import (
     offer_admin_text_input,
@@ -1321,25 +1325,26 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 "ℹ️ هذه الميزة مخصصة لغير المشتركين حصراً. اشتراكك الحالي فعال، ولا يمكنك استخدام كود اشتراك هدية."
             )
             return
-        status, _details = db_redeem_gift_code(text.strip(), user.id)
+        status, details = db_redeem_gift_code(text.strip(), user.id, actor_id=user.id)
         if status == "invalid":
             await update.message.reply_text("❌ كود الاشتراك خاطئ.")
         elif status == "full":
             await update.message.reply_text("❌ تم استخدام هذا الكود من قبل العدد المحدد من الأشخاص.")
         elif status == "already_used":
-            await update.message.reply_text("ℹ️ لقد استخدمت هذا الكود من قبل، وطلبك مسجل لدى الإدارة.")
+            await update.message.reply_text("ℹ️ لقد استخدمت هذا الكود من قبل.")
         else:
-            await update.message.reply_text("✅ الكود مقبول، تم استلام طلبك وسيتم معالجة الاشتراك وتفعيله من قبل الإدارة.")
-            for admin_id in ADMIN_IDS:
-                try:
-                    await context.bot.send_message(
-                        int(admin_id),
-                        f"🎁 طلب اشتراك هدية جديد من المستخدم <code>{user.id}</code>.",
-                        parse_mode=ParseMode.HTML,
-                        reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("فتح طلبات الأكواد", callback_data="adm_gift:list")]]),
-                    )
-                except TelegramError:
-                    logger.info("Could not notify admin about gift request", exc_info=True)
+            try:
+                db_grant_subscription_silently(
+                    user.id, user.id, int((details or {}).get("duration_days", 30))
+                )
+                context.user_data["gift_waiting_phone"] = True
+                await update.message.reply_text("✅ تم قبول الكود وتفعيل اشتراكك مباشرة.")
+                await send_phone_confirmation(context.bot, user.id)
+            except (TelegramError, ValueError):
+                logger.exception("Gift code was accepted but activation notification failed for user_id=%s", user.id)
+                await update.message.reply_text(
+                    "✅ تم قبول الكود، لكن تعذر إرسال رسالة تأكيد الرقم. أرسل /start ثم حاول مجدداً."
+                )
         return
 
     if user.id not in ADMIN_IDS and await offer_user_receipt_input(update, context):
@@ -1353,6 +1358,18 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
         context.user_data.get("waiting_code") or context.user_data.get("temporary_payment_token")
     ):
         await process_payment_submission(update, context, user, text)
+        return
+
+    if user.id not in ADMIN_IDS and not db_get_monitoring_enabled():
+        await capture_user_message(
+            update, context, user, source="monitoring_disabled", notify_admins=False
+        )
+        if monitoring_notice_due(user.id):
+            await safe_send(
+                context.bot,
+                user.id,
+                text="📩 للتواصل مع الإدارة، أرسل رسالتك هنا: @VNBNV",
+            )
         return
 
     previous_payment_hash = context.user_data.pop("last_payment_txid_hash", None)
