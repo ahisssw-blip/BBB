@@ -1368,7 +1368,7 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await safe_send(
                 context.bot,
                 user.id,
-                text="📩 للتواصل مع الإدارة، أرسل رسالتك هنا: @VNBNV",
+                text="📩 للتواصل مع الإدارة، أرسل رسالتك هنا:\n@VNBNV",
             )
         return
 
