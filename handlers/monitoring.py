@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import datetime
 import logging
+import time
 
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.error import TelegramError
@@ -37,6 +38,23 @@ MESSAGE_TYPE_LABELS = {
     "dice": "نرد/لعبة",
     "unknown": "رسالة أخرى",
 }
+_monitoring_notice_at: dict[int, float] = {}
+
+
+def monitoring_notice_due(user_id: int) -> bool:
+    """Allow at most one disabled-monitoring notice per user in 60 seconds."""
+    now = time.monotonic()
+    user_id = int(user_id)
+    last = _monitoring_notice_at.get(user_id, 0.0)
+    if now - last < 60:
+        return False
+    _monitoring_notice_at[user_id] = now
+    if len(_monitoring_notice_at) > 10000:
+        cutoff = now - 3600
+        for key, value in list(_monitoring_notice_at.items()):
+            if value < cutoff:
+                _monitoring_notice_at.pop(key, None)
+    return True
 
 
 def message_kind(message) -> str:
