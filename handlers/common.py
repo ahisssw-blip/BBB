@@ -94,7 +94,9 @@ async def backup_database(
         ) as f:
             snapshot_path = Path(f.name)
 
-        db_backup_to(snapshot_path)
+        # SQLite backup can briefly hold the database lock; keep it off the
+        # asyncio update loop so user interactions remain responsive.
+        await asyncio.to_thread(db_backup_to, snapshot_path)
 
         with snapshot_path.open("rb") as f:
             await context.bot.send_document(
