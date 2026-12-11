@@ -731,7 +731,9 @@ async def _expire_payment_record(bot, link: dict, *, send_notice: bool = True) -
 
 async def cleanup_expired_payment_links(context: ContextTypes.DEFAULT_TYPE) -> None:
     """Delete expired payment-detail messages and erase temporary secret payloads."""
-    for link in db_get_expired_temporary_payment_links():
+    # Process a bounded batch so a restart backlog cannot monopolize the
+    # Telegram connection pool. The next scheduled run continues the work.
+    for link in db_get_expired_temporary_payment_links(limit=100):
         token_hash = str(link["token_hash"])
         user_id = link.get("claimed_user_id")
         await _expire_payment_record(context.bot, link)
