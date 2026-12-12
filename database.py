@@ -5370,6 +5370,33 @@ def db_search_bot_users(query: str = "", limit: int = 10, offset: int = 0) -> li
         return rows
 
 
+def db_get_users_with_phone() -> list[dict[str, Any]]:
+    """Return every known bot user with a phone, independent of subscription status."""
+    with db_lock:
+        conn = get_db()
+        rows = conn.execute(
+            """WITH phone_users AS (
+                   SELECT user_id FROM users WHERE TRIM(COALESCE(phone,''))<>''
+                   UNION
+                   SELECT user_id FROM gift_subscription_requests
+                   WHERE TRIM(COALESCE(phone,''))<>''
+               )
+               SELECT p.user_id,COALESCE(u.username,'') AS username,
+                      COALESCE(u.first_name,'') AS first_name,
+                      COALESCE(u.last_name,'') AS last_name,
+                      COALESCE(NULLIF(TRIM(u.phone),''),(
+                          SELECT NULLIF(TRIM(r.phone),'')
+                          FROM gift_subscription_requests r
+                          WHERE r.user_id=p.user_id AND TRIM(COALESCE(r.phone,''))<>''
+                          ORDER BY r.id DESC LIMIT 1
+                      ),'') AS phone
+               FROM phone_users p LEFT JOIN users u ON u.user_id=p.user_id
+               ORDER BY lower(COALESCE(u.first_name,'')),
+                        lower(COALESCE(u.last_name,'')),p.user_id"""
+        ).fetchall()
+        return [dict(row) for row in rows]
+
+
 def db_count_bot_users(query: str = "") -> int:
     """Count all recorded bot users matching a search string."""
     term = str(query or "").strip()[:100]
