@@ -682,8 +682,8 @@ def channel_ban_report_keyboard(
     return InlineKeyboardMarkup(rows)
 
 
-def _admin_home_view(user_id: int):
-    stats = db_get_stats()
+async def _admin_home_view(user_id: int):
+    stats = await asyncio.to_thread(db_get_stats)
     text = (
         f"🛡 *لوحة الإدارة*\n\n"
         f"👥 المستخدمون: `{stats['total']}`  |  👑 النشطون: `{stats['active']}`\n"
@@ -761,7 +761,7 @@ def _audit_view(offset: int = 0):
     return text, InlineKeyboardMarkup(markup_rows)
 
 
-def _admin_section_view(section: str, user_id: int):
+async def _admin_section_view(section: str, user_id: int):
     sections = {
         "overview": (
             "📊 نظرة عامة",
@@ -817,7 +817,7 @@ def _admin_section_view(section: str, user_id: int):
         ),
     }
     if section not in sections:
-        return _admin_home_view(user_id)
+        return await _admin_home_view(user_id)
     title, description, actions = sections[section]
     rows = [[InlineKeyboardButton(label, callback_data=callback)] for label, callback in actions]
     if section == "settings" and user_id == OWNER_ID:
@@ -1021,7 +1021,7 @@ def user_activity_linked_channels_view(user_id: int, channels: list[dict]):
 
 
 async def send_admin_panel_as_new_message(message, user_id: int) -> None:
-    text, keyboard = _admin_home_view(user_id)
+    text, keyboard = await _admin_home_view(user_id)
     await message.reply_text(text, reply_markup=keyboard, parse_mode=ParseMode.MARKDOWN)
 
 
@@ -1916,7 +1916,7 @@ async def cmd_admin(update: Update, context: ContextTypes.DEFAULT_TYPE):
     context.user_data.pop("broadcast_temp_minutes", None)
     context.user_data.pop("broadcast_flow", None)
 
-    text, keyboard = _admin_home_view(update.effective_user.id)
+    text, keyboard = await _admin_home_view(update.effective_user.id)
     await update.message.reply_text(
         text,
         reply_markup=keyboard,
@@ -1926,7 +1926,7 @@ async def cmd_admin(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 async def edit_admin_panel_message(query, user_id: int) -> None:
     """Return to the dashboard by editing the current admin message."""
-    text, keyboard = _admin_home_view(user_id)
+    text, keyboard = await _admin_home_view(user_id)
     await query.edit_message_text(
         text,
         reply_markup=keyboard,
@@ -2336,7 +2336,7 @@ async def handle_admin_callback(update: Update, context: ContextTypes.DEFAULT_TY
         push_admin_view_snapshot(message, context)
     if data.startswith("adm_section:"):
         section = data.split(":", 1)[1]
-        text, keyboard = _admin_section_view(section, update.effective_user.id)
+        text, keyboard = await _admin_section_view(section, update.effective_user.id)
         await query.edit_message_text(text, reply_markup=keyboard)
         return
     if data.startswith("adm_gift:"):
@@ -2617,7 +2617,7 @@ async def handle_admin_callback(update: Update, context: ContextTypes.DEFAULT_TY
         return
     if data == "adm_monitoring:toggle":
         enabled = db_set_monitoring_enabled(not db_get_monitoring_enabled())
-        text, keyboard = _admin_section_view("tools", update.effective_user.id)
+        text, keyboard = await _admin_section_view("tools", update.effective_user.id)
         await query.edit_message_text(
             text, reply_markup=keyboard, parse_mode=ParseMode.MARKDOWN
         )
@@ -3372,7 +3372,7 @@ async def handle_admin_callback(update: Update, context: ContextTypes.DEFAULT_TY
         return
 
     elif data == "adm_stats":
-        stats = db_get_stats()
+        stats = await asyncio.to_thread(db_get_stats)
 
         week_change = stats["new_week"] - stats["new_previous_week"]
 
