@@ -1214,7 +1214,7 @@ def subscriptions_view(page: int = 0, status: str = "active", query: str = ""):
                 InlineKeyboardButton("🔎 بحث", callback_data="adm_sub:search"),
             ],
             [InlineKeyboardButton("🧹 مسح البحث", callback_data="adm_sub:clear_search")],
-            [InlineKeyboardButton("🎁 أكواد الاشتراك الهدية", callback_data="adm_gift:list")],
+            [InlineKeyboardButton("🎁 أكواد الاشتراك الهدية", callback_data="adm_gift:menu")],
             [InlineKeyboardButton("🔙 رجوع", callback_data="adm_section:users")],
         ]
     )
@@ -1379,6 +1379,22 @@ def gift_requests_view(page: int = 0) -> tuple[str, InlineKeyboardMarkup]:
     return text, InlineKeyboardMarkup(rows)
 
 
+def gift_codes_menu_view() -> tuple[str, InlineKeyboardMarkup]:
+    """Render the main gift-code administration menu."""
+    return (
+        "🎁 <b>أكواد الاشتراك الهدية</b>\n\n"
+        "اختر الإجراء المطلوب:",
+        InlineKeyboardMarkup(
+            [
+                [InlineKeyboardButton("⏳ طلبات الأكواد", callback_data="adm_gift:list")],
+                [InlineKeyboardButton("📚 سجل الأكواد والمستخدمين", callback_data="adm_gift:history")],
+                [InlineKeyboardButton("➕ إنشاء كود جديد", callback_data="adm_gift:create")],
+                [InlineKeyboardButton("🔙 إدارة الاشتراكات", callback_data="adm_sub:list:active:0")],
+            ]
+        ),
+    )
+
+
 def gift_bulk_confirmation_view(count: int) -> tuple[str, InlineKeyboardMarkup]:
     return (
         "⚠️ <b>تأكيد القبول الجماعي</b>\n\n"
@@ -1468,7 +1484,12 @@ async def handle_gift_admin_input(update: Update, context: ContextTypes.DEFAULT_
         await update.message.reply_text(
             f"✅ تم إنشاء كود الاشتراك الهدية.\n\nالكود: <code>{escape(result['code'])}</code>\nالمدة: {result['duration_days']} يوم\nعدد الأشخاص: {result['max_uses']}",
             parse_mode=ParseMode.HTML,
-            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("طلبات الأكواد", callback_data="adm_gift:list")]]),
+            reply_markup=InlineKeyboardMarkup(
+                [
+                    [InlineKeyboardButton("طلبات الأكواد", callback_data="adm_gift:list")],
+                    [InlineKeyboardButton("🔙 رجوع إلى أكواد الهدية", callback_data="adm_gift:menu")],
+                ]
+            ),
         )
         return True
     return False
@@ -2190,6 +2211,10 @@ async def handle_admin_callback(update: Update, context: ContextTypes.DEFAULT_TY
         parts = data.split(":")
         action = parts[1] if len(parts) > 1 else ""
         actor_id = update.effective_user.id
+        if action == "menu":
+            text, keyboard = gift_codes_menu_view()
+            await _safe_edit_gift_view(query, text, keyboard)
+            return
         if action == "list":
             page = int(parts[2]) if len(parts) >= 3 and parts[2].isdigit() else 0
             text, keyboard = gift_requests_view(page)
