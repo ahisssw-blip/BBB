@@ -5,6 +5,7 @@ import secrets
 import hashlib
 import json
 from decimal import Decimal, InvalidOperation
+from urllib.parse import parse_qs, urlparse
 from telegram import (
     MessageEntity,
     Update,
@@ -66,6 +67,7 @@ from database import (
     db_list_admin_audit,
     db_get_user_activity,
     db_create_gift_code,
+    db_get_offer_by_token,
     db_list_gift_requests,
     db_list_gift_code_history,
     db_count_gift_requests,
@@ -1424,6 +1426,8 @@ def gift_codes_history_view() -> tuple[str, InlineKeyboardMarkup]:
             f"المدة: {int(code['duration_days'])} يوم | الاستخدام: {int(code['used_count'])}/{int(code['max_uses'])}",
             f"الحالة: {escape(str(code['status']))}",
         ]
+        if code.get("offer_url"):
+            lines.append("النوع: 🎁 عرض خاص مرتبط")
         if requests:
             lines.append("المستخدمون الذين دخلوا الكود:")
             for request in requests:
@@ -1461,6 +1465,26 @@ async def _safe_edit_gift_view(query, text: str, keyboard: InlineKeyboardMarkup)
         raise
 
 
+def _validate_gift_offer_url(value: str) -> str | None:
+    """Return a valid existing offer URL, or None for an invalid/closed offer."""
+    url = str(value or "").strip()
+    parsed = urlparse(url)
+    if parsed.scheme != "https" or parsed.netloc.lower() not in {
+        "t.me",
+        "www.t.me",
+        "telegram.me",
+        "www.telegram.me",
+    }:
+        return None
+    token = parse_qs(parsed.query).get("start", [""])[0]
+    if not token.startswith("offer_") or not token[6:] or len(token) > 100:
+        return None
+    offer = db_get_offer_by_token(hashlib.sha256(token[6:].encode("utf-8")).hexdigest())
+    if not offer or str(offer.get("status") or "").lower() != "active":
+        return None
+    return url
+
+
 async def handle_gift_admin_input(update: Update, context: ContextTypes.DEFAULT_TYPE, text: str) -> bool:
     action = context.user_data.get("admin_action")
     if not isinstance(action, dict) or action.get("kind") != "gift":
@@ -1471,18 +1495,50 @@ async def handle_gift_admin_input(update: Update, context: ContextTypes.DEFAULT_
         await update.message.reply_text("اختر نوع الاشتراك:", reply_markup=InlineKeyboardMarkup([
             [InlineKeyboardButton("شهر (30 يوم)", callback_data="adm_gift:type:30"), InlineKeyboardButton("3 أشهر", callback_data="adm_gift:type:90")],
             [InlineKeyboardButton("سنة", callback_data="adm_gift:type:365")],
+            [InlineKeyboardButton("🎁 عرض خاص", callback_data="adm_gift:type:offer")],
         ]))
+        return True
+    if step == "offer_url":
+        offer_url = _validate_gift_offer_url(text)
+        if not offer_url:
+            await update.message.reply_text(
+                "❌ رابط العرض غير صالح أو العرض غير موجود/متوقف.\n"
+                "أرسل رابط العرض الذي يبدأ بـ https://t.me/... وتأكد أن العرض فعّال."
+            )
+            return True
+        context.user_data["admin_action"] = {
+            **action,
+            "step": "uses",
+            "days": 0,
+            "offer_url": offer_url,
+        }
+        await update.message.reply_text("أرسل عدد الأشخاص المسموح لهم باستخدام كود العرض.")
         return True
     if step == "uses":
         try:
             uses = int(text.strip())
-            result = db_create_gift_code(action["code"], int(action["days"]), uses, update.effective_user.id)
+            result = db_create_gift_code(
+                action["code"],
+                int(action["days"]),
+                uses,
+                update.effective_user.id,
+                offer_url=str(action.get("offer_url") or ""),
+            )
         except (ValueError, TypeError):
             await update.message.reply_text("القيمة غير صالحة. أرسل عددًا صحيحًا أكبر من صفر.")
             return True
         context.user_data.pop("admin_action", None)
+        details = (
+            f"الكود: <code>{escape(result['code'])}</code>\n"
+            + (
+                f"الرابط المرتبط: <code>{escape(result['offer_url'])}</code>\n"
+                if result.get("offer_url")
+                else f"المدة: {result['duration_days']} يوم\n"
+            )
+            + f"عدد الأشخاص: {result['max_uses']}"
+        )
         await update.message.reply_text(
-            f"✅ تم إنشاء كود الاشتراك الهدية.\n\nالكود: <code>{escape(result['code'])}</code>\nالمدة: {result['duration_days']} يوم\nعدد الأشخاص: {result['max_uses']}",
+            f"✅ تم إنشاء كود الاشتراك الهدية.\n\n{details}",
             parse_mode=ParseMode.HTML,
             reply_markup=InlineKeyboardMarkup(
                 [
@@ -2286,6 +2342,19 @@ async def handle_admin_callback(update: Update, context: ContextTypes.DEFAULT_TY
             )
             return
         if action == "type" and len(parts) == 3:
+            if parts[2] == "offer":
+                context.user_data["admin_action"] = {
+                    **context.user_data.get("admin_action", {}),
+                    "step": "offer_url",
+                }
+                await _safe_edit_gift_view(
+                    query,
+                    "أرسل رابط العرض الذي تريد ربطه بهذا الكود.",
+                    InlineKeyboardMarkup(
+                        [[InlineKeyboardButton("إلغاء", callback_data="adm_gift:list")]]
+                    ),
+                )
+                return
             context.user_data["admin_action"] = {
                 **context.user_data.get("admin_action", {}), "step": "uses", "days": int(parts[2])
             }
