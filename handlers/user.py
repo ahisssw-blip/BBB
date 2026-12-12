@@ -1857,7 +1857,7 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 if await safe_send(
                     context.bot,
                     target_id,
-                    text=f"💬 *رد من الإدارة:*\n\n{escape_markdown(response[:3500])}",
+                    text=f"💬 *رسالة من الإدارة:*\n\n{escape_markdown(response[:3500])}",
                     parse_mode=ParseMode.MARKDOWN,
                 ):
                     await update.message.reply_text(f"✅ تم إرسال الرد إلى {target_id}")
