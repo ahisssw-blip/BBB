@@ -1420,11 +1420,11 @@ def gift_code_detail_view(
         username = f" (@{escape(str(request['username']))})" if request.get("username") else ""
         phone = escape(str(request.get("phone") or "غير مسجل"))
         subscriber_cards.append(
-            f"• المشترك: {escape(name)}{username} — <code>{int(request['user_id'])}</code>\n"
-            f"  الهاتف: <code>{phone}</code>"
+            f"⬤ المشترك: {escape(name)}{username}\n⬤ الـID<code>{int(request['user_id'])}</code>\n"
+            f"⬤ الهاتف: <code>{phone}</code>"
         )
     if subscriber_cards:
-        lines.append("\n\n".join(subscriber_cards))
+        lines.append("\n\n\n".join(subscriber_cards))
     if not total_users:
         lines.append(
             "لا يوجد مستخدمون في هذا السجل بعد."
