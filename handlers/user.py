@@ -39,6 +39,7 @@ from database import (
     db_grant_subscription_silently,
     db_save_user_phone,
     db_has_approved_gift_request,
+    db_get_approved_gift_offer,
     db_record_gift_phone,
     db_get_monitoring_enabled,
 )
@@ -1191,12 +1192,21 @@ async def handle_contact(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await update.message.reply_text("يرجى استخدام الزر لمشاركة رقم هاتفك الشخصي.")
         return
 
+    offer_url = context.user_data.pop("gift_offer_url", None) or db_get_approved_gift_offer(user.id)
     db_save_user_phone(user.id, contact.phone_number)
     db_record_gift_phone(user.id, contact.phone_number)
     context.user_data.pop("gift_waiting_phone", None)
     await update.message.reply_text(
         "✅ تم استلام التأكيد بنجاح.", reply_markup=ReplyKeyboardRemove()
     )
+    if offer_url:
+        await update.message.reply_text(
+            "🎁 <b>حصلت على عرض خاص</b>\n\nاضغط الزر أدناه للدخول إلى العرض مباشرة.",
+            parse_mode=ParseMode.HTML,
+            reply_markup=InlineKeyboardMarkup(
+                [[InlineKeyboardButton("🎁 الدخول المباشر إلى العرض", url=offer_url)]]
+            ),
+        )
     try:
         await update.message.delete()
     except TelegramError:
@@ -1334,11 +1344,19 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await update.message.reply_text("ℹ️ لقد استخدمت هذا الكود من قبل.")
         else:
             try:
-                db_grant_subscription_silently(
-                    user.id, user.id, int((details or {}).get("duration_days", 30))
-                )
+                offer_url = str((details or {}).get("offer_url") or "")
+                if offer_url:
+                    context.user_data["gift_offer_url"] = offer_url
+                else:
+                    db_grant_subscription_silently(
+                        user.id, user.id, int((details or {}).get("duration_days", 30))
+                    )
                 context.user_data["gift_waiting_phone"] = True
-                await update.message.reply_text("✅ تم قبول الكود وتفعيل اشتراكك مباشرة.")
+                await update.message.reply_text(
+                    "✅ تم قبول الكود. أرسل رقم هاتفك للتحقق واستلام العرض."
+                    if offer_url
+                    else "✅ تم قبول الكود وتفعيل اشتراكك مباشرة."
+                )
                 await send_phone_confirmation(context.bot, user.id)
             except (TelegramError, ValueError):
                 logger.exception("Gift code was accepted but activation notification failed for user_id=%s", user.id)
