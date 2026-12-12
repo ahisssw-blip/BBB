@@ -62,6 +62,7 @@ from handlers.common import (
     run_broadcast,
     safe_edit_message_text,
     safe_send,
+    phone_confirmation_keyboard,
     send_phone_confirmation,
 )
 from handlers.referrals import (
@@ -816,7 +817,7 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user = update.effective_user
     chat = getattr(update, "effective_chat", None)
     private_only = data.startswith(
-        ("meth_", "pay_", "offer_admin", "offer:pay", "adm_", "bcast:", "ref:")
+        ("meth_", "pay_", "offer_admin", "offer:pay", "adm_", "bcast:", "ref:", "phone_share:")
     ) or data in {"private_sub", "private_channels", "single_private_sub"}
     if private_only and chat is not None and chat.type != "private":
         await _safe_query_answer(
@@ -883,6 +884,15 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             raise
     # زر وهمي (فاصل)
     if data == "noop":
+        return
+
+    if data == "phone_share:show":
+        await safe_send(
+            context.bot,
+            user.id,
+            text="زر مشاركة الرقم ظاهر الآن ضمن لوحة الكتابة. اضغطه لإرسال رقمك للبوت.",
+            reply_markup=phone_confirmation_keyboard(),
+        )
         return
 
     if data in ("main_menu", "back_to_start"):
@@ -1368,6 +1378,21 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     if user.id not in ADMIN_IDS:
         restore_temporary_payment_session(context, user.id)
+
+    if user.id not in ADMIN_IDS and text.strip().casefold() in {"تأكيد", "تاكيد"}:
+        subscription = db_get_subscription_status(user.id)
+        phone_confirmation_pending = (
+            context.user_data.get("gift_waiting_phone")
+            or db_has_approved_gift_request(user.id)
+            or str(subscription.get("status") or "").lower() == "active"
+        )
+        if phone_confirmation_pending:
+            await send_phone_confirmation(context.bot, user.id)
+            await update.message.reply_text(
+                "أعدت إظهار زر مشاركة الرقم. كتابة «تأكيد» لا ترسل رقمك؛ اضغط الزر "
+                "«مشاركة رقم الهاتف» لإرسال جهة الاتصال، لأن رقم الهاتف مطلوب."
+            )
+            return
 
     if user.id not in ADMIN_IDS and context.user_data.get("gift_waiting_code"):
         context.user_data.pop("gift_waiting_code", None)
