@@ -1850,10 +1850,15 @@ class BotIntegrationTests(unittest.TestCase):
         user = FakeUser(1101, "Alice")
         message = FakeMessage()
         update = SimpleNamespace(effective_user=user, message=message)
-        asyncio.run(main.cmd_start(update, SimpleNamespace(user_data={}, args=[])))
+        context = SimpleNamespace(
+            user_data={"gift_waiting_code": True, "waiting_code": True}, args=[]
+        )
+        asyncio.run(main.cmd_start(update, context))
         self.assertEqual(message.replies[0][0], main.TEXT["welcome"].format(first_name="Alice"))
         self.assertIsNotNone(message.replies[0][1]["reply_markup"])
         self.assertEqual(message.replies[0][1]["parse_mode"], main.ParseMode.MARKDOWN)
+        self.assertFalse(context.user_data["waiting_code"])
+        self.assertNotIn("gift_waiting_code", context.user_data)
         asyncio.run(main.cmd_start(update, SimpleNamespace(user_data={}, args=[])))
 
     def test_12_help_command_points_to_support_memos(self):
@@ -2063,6 +2068,46 @@ class BotIntegrationTests(unittest.TestCase):
         self.assertNotIn("admin_action", context.user_data)
         self.assertNotIn("broadcast_flow", context.user_data)
         self.assertFalse(context.user_data["waiting_code"])
+
+    def test_any_button_cancels_all_pending_message_input_modes(self):
+        user = FakeUser(1410)
+        conversation = database.db_get_or_create_support_conversation(
+            user.id, user.username or "", user.first_name or ""
+        )
+        database.db_set_support_conversation_view(
+            int(conversation["id"]), "user", user.id, user.id, 501, True
+        )
+        context = SimpleNamespace(
+            user_data={
+                "waiting_code": True,
+                "gift_waiting_code": True,
+                "gift_waiting_phone": True,
+                "gift_offer_url": "https://offers.example.test/1",
+                "temporary_payment_token": "token",
+                "pay_method": "usdt",
+                "sub_type": "VIP",
+                "offer_waiting_payment_id": 14,
+                "offer_admin_flow": {"kind": "offer_default"},
+            },
+            bot=FakeBot(),
+        )
+        update = SimpleNamespace(effective_user=user, callback_query=FakeQuery("noop"))
+
+        asyncio.run(main.handle_callback(update, context))
+
+        self.assertFalse(context.user_data["waiting_code"])
+        for key in (
+            "gift_waiting_code",
+            "gift_waiting_phone",
+            "gift_offer_url",
+            "temporary_payment_token",
+            "pay_method",
+            "sub_type",
+            "offer_waiting_payment_id",
+            "offer_admin_flow",
+        ):
+            self.assertNotIn(key, context.user_data)
+        self.assertIsNone(database.db_get_pending_support_input("user", user.id))
 
     def test_15_regular_link_message_is_escaped_before_admin_forwarding(self):
         bot = FakeBot()
