@@ -68,11 +68,8 @@ from database import (
     db_get_user_activity,
     db_create_gift_code,
     db_get_offer_by_token,
-    db_list_gift_requests,
     db_list_gift_code_history,
-    db_count_gift_requests,
-    db_decide_gift_request,
-    db_approve_all_gift_requests,
+    db_count_gift_codes,
     db_get_monitoring_enabled,
     db_set_monitoring_enabled,
 )
@@ -709,14 +706,12 @@ def _operations_view():
     pending_subscriptions = db_count_subscriptions(status="pending")
     pending_support = db_count_admin_support_notifications()
     pending_offers = db_count_pending_offer_payments()
-    pending_gifts = db_count_gift_requests("pending")
     text = (
         "🧭 <b>مركز العمليات</b>\n\n"
         f"💳 مدفوعات تحتاج مراجعة: <b>{pending_payments}</b>\n"
         f"👥 اشتراكات قيد المعالجة: <b>{pending_subscriptions}</b>\n"
         f"💬 إشعارات دعم غير مقروءة: <b>{pending_support}</b>\n"
         f"🧾 دفعات عروض تنتظر المراجعة: <b>{pending_offers}</b>\n"
-        f"🎁 طلبات أكواد الهدية: <b>{pending_gifts}</b>\n"
         "هذه الشاشة للمتابعة فقط؛ لا تُنفّذ قرارات تلقائية ولا تغيّر السياسات."
     )
     markup = InlineKeyboardMarkup(
@@ -728,7 +723,6 @@ def _operations_view():
                 )
             ],
             [InlineKeyboardButton("🧾 مراجعة دفعات العروض", callback_data="offer_admin:home")],
-            [InlineKeyboardButton(f"🎁 مراجعة طلبات الأكواد ({pending_gifts})", callback_data="adm_gift:list")],
             [InlineKeyboardButton("🧾 سجل التدقيق", callback_data="adm_audit:0")],
             [InlineKeyboardButton("🔄 تحديث", callback_data="adm_operations")],
             [InlineKeyboardButton("🔙 لوحة الإدارة", callback_data="adm_main")],
@@ -1325,60 +1319,8 @@ def _reset_subscription_navigation(context) -> None:
     context.user_data.pop("admin_navigation_stack", None)
 
 
-GIFT_REQUESTS_PAGE_SIZE = 10
-
-
-def gift_requests_view(page: int = 0) -> tuple[str, InlineKeyboardMarkup]:
-    total = db_count_gift_requests("pending")
-    total_pages = max(1, (total + GIFT_REQUESTS_PAGE_SIZE - 1) // GIFT_REQUESTS_PAGE_SIZE)
-    page = max(0, min(int(page), total_pages - 1))
-    rows = []
-    cards = []
-    for item in db_list_gift_requests(
-        "pending", limit=GIFT_REQUESTS_PAGE_SIZE, offset=page * GIFT_REQUESTS_PAGE_SIZE
-    ):
-        name = " ".join(x for x in (item["first_name"], item["last_name"]) if x) or "بدون اسم"
-        cards.append(
-            f"🎁 <b>طلب #{int(item['id'])}</b> — {escape(name)}\n"
-            f"المستخدم: <code>{int(item['user_id'])}</code> | الكود: <code>{escape(item['code'])}</code>\n"
-            f"المدة: {int(item['duration_days'])} يوم"
-        )
-        rows.append([
-            InlineKeyboardButton(
-                "✅ قبول", callback_data=f"adm_gift:approve:{int(item['id'])}:{page}"
-            ),
-            InlineKeyboardButton(
-                "❌ رفض", callback_data=f"adm_gift:reject:{int(item['id'])}:{page}"
-            ),
-        ])
-    text = (
-        "🎁 <b>طلبات أكواد الاشتراك الهدية</b>\n"
-        f"المعلّقة: <b>{total}</b> | الصفحة <b>{page + 1}/{total_pages}</b>\n\n"
-        + ("\n\n────────────\n\n".join(cards) if cards else "لا توجد طلبات معلقة.")
-    )
-    navigation = []
-    if page > 0:
-        navigation.append(
-            InlineKeyboardButton("⬅️ السابق", callback_data=f"adm_gift:list:{page - 1}")
-        )
-    if page + 1 < total_pages:
-        navigation.append(
-            InlineKeyboardButton("التالي ➡️", callback_data=f"adm_gift:list:{page + 1}")
-        )
-    if navigation:
-        rows.append(navigation)
-    rows.extend([
-        [
-            InlineKeyboardButton(
-                f"✅ قبول الجميع ({total})", callback_data="adm_gift:approve_all"
-            )
-        ] if total else [],
-        [InlineKeyboardButton("➕ إنشاء كود جديد", callback_data="adm_gift:create")],
-        [InlineKeyboardButton("📚 سجل الأكواد والمستخدمين", callback_data="adm_gift:history")],
-        [InlineKeyboardButton("🔙 إدارة الاشتراكات", callback_data="adm_sub:list:active:0")],
-    ])
-    rows = [row for row in rows if row]
-    return text, InlineKeyboardMarkup(rows)
+GIFT_CODES_PAGE_SIZE = 10
+GIFT_CODE_USERS_PAGE_SIZE = 10
 
 
 def gift_codes_menu_view() -> tuple[str, InlineKeyboardMarkup]:
@@ -1388,7 +1330,6 @@ def gift_codes_menu_view() -> tuple[str, InlineKeyboardMarkup]:
         "اختر الإجراء المطلوب:",
         InlineKeyboardMarkup(
             [
-                [InlineKeyboardButton("⏳ طلبات الأكواد", callback_data="adm_gift:list")],
                 [InlineKeyboardButton("📚 سجل الأكواد والمستخدمين", callback_data="adm_gift:history")],
                 [InlineKeyboardButton("➕ إنشاء كود جديد", callback_data="adm_gift:create")],
                 [InlineKeyboardButton("🔙 إدارة الاشتراكات", callback_data="adm_sub:list:active:0")],
@@ -1397,60 +1338,94 @@ def gift_codes_menu_view() -> tuple[str, InlineKeyboardMarkup]:
     )
 
 
-def gift_bulk_confirmation_view(count: int) -> tuple[str, InlineKeyboardMarkup]:
-    return (
-        "⚠️ <b>تأكيد القبول الجماعي</b>\n\n"
-        f"سيتم قبول وتفعيل <b>{int(count)}</b> طلبًا معلقًا.\n"
-        "سيصل لكل مستخدم إشعار التفعيل وطلب مشاركة رقم الهاتف.\n\n"
-        "هل تريد المتابعة؟",
-        InlineKeyboardMarkup(
-            [
-                [
-                    InlineKeyboardButton(
-                        "✅ تأكيد قبول الجميع", callback_data="adm_gift:confirm_all"
-                    )
-                ],
-                [InlineKeyboardButton("❌ إلغاء", callback_data="adm_gift:list")],
-            ]
-        ),
+def gift_codes_history_view(page: int = 0) -> tuple[str, InlineKeyboardMarkup]:
+    total = db_count_gift_codes()
+    total_pages = max(1, (total + GIFT_CODES_PAGE_SIZE - 1) // GIFT_CODES_PAGE_SIZE)
+    page = max(0, min(int(page), total_pages - 1))
+    offset = page * GIFT_CODES_PAGE_SIZE
+    items = db_list_gift_code_history(
+        code_limit=GIFT_CODES_PAGE_SIZE, users_per_code=1, offset=offset
     )
-
-
-def gift_codes_history_view() -> tuple[str, InlineKeyboardMarkup]:
-    cards = []
-    for item in db_list_gift_code_history():
-        code = item["code"]
-        requests = item["requests"]
-        lines = [
-            f"🎟 <b>{escape(str(code['code']))}</b>",
-            f"المدة: {int(code['duration_days'])} يوم | الاستخدام: {int(code['used_count'])}/{int(code['max_uses'])}",
-            f"الحالة: {escape(str(code['status']))}",
-        ]
-        if code.get("offer_url"):
-            lines.append("النوع: 🎁 عرض خاص مرتبط")
-        if requests:
-            lines.append("المستخدمون الذين دخلوا الكود:")
-            for request in requests:
-                name = " ".join(
-                    value for value in (request.get("first_name"), request.get("last_name")) if value
-                ) or "بدون اسم"
-                username = f" @{request['username']}" if request.get("username") else ""
-                status = {"pending": "معلق", "approved": "مقبول", "rejected": "مرفوض"}.get(
-                    str(request["status"]), str(request["status"])
-                )
-                lines.append(
-                    f"• <code>{int(request['user_id'])}</code> — {escape(name)}{escape(username)} — {status}"
-                )
-        else:
-            lines.append("لم يستخدمه أحد بعد.")
-        cards.append("\n".join(lines))
-    text = "🎟 <b>سجل أكواد الاشتراك الهدية</b>\n\n"
-    text += "\n\n────────────\n\n".join(cards) if cards else "لا توجد أكواد منشأة بعد."
-    return text, InlineKeyboardMarkup([
-        [InlineKeyboardButton("⏳ الطلبات المعلقة", callback_data="adm_gift:list")],
+    rows = [
+        [InlineKeyboardButton(
+            f"🎟 {str(item['code']['code'])[:45]} ({item['code']['used_count']}/{item['code']['max_uses']})",
+            callback_data=f"adm_gift:detail:{offset + index}:0",
+        )]
+        for index, item in enumerate(items)
+    ]
+    navigation = []
+    if page > 0:
+        navigation.append(InlineKeyboardButton("⬅️ السابق", callback_data=f"adm_gift:history:{page - 1}"))
+    if page + 1 < total_pages:
+        navigation.append(InlineKeyboardButton("التالي ➡️", callback_data=f"adm_gift:history:{page + 1}"))
+    if navigation:
+        rows.append(navigation)
+    rows.extend([
         [InlineKeyboardButton("➕ إنشاء كود جديد", callback_data="adm_gift:create")],
         [InlineKeyboardButton("🔙 إدارة الاشتراكات", callback_data="adm_sub:list:active:0")],
     ])
+    text = (
+        "🎟 <b>سجل أكواد الاشتراك الهدية</b>\n"
+        f"اختر كودًا لعرض المشتركين وأرقامهم. الصفحة <b>{page + 1}/{total_pages}</b>\n\n"
+        + ("اختر أحد الأكواد أدناه:" if items else "لا توجد أكواد منشأة بعد.")
+    )
+    return text, InlineKeyboardMarkup(rows)
+
+
+def gift_code_detail_view(code_index: int, user_page: int = 0) -> tuple[str, InlineKeyboardMarkup]:
+    code_index = max(0, int(code_index))
+    user_page = max(0, int(user_page))
+    items = db_list_gift_code_history(
+        code_limit=1,
+        users_per_code=GIFT_CODE_USERS_PAGE_SIZE,
+        offset=code_index,
+        user_offset=user_page * GIFT_CODE_USERS_PAGE_SIZE,
+    )
+    if not items:
+        return "لم يعد هذا الكود موجودًا.", InlineKeyboardMarkup(
+            [[InlineKeyboardButton("🔙 سجل الأكواد", callback_data="adm_gift:history")]]
+        )
+    item = items[0]
+    code = item["code"]
+    total_users = item["request_count"]
+    lines = [
+        f"🎟 <b>الكود: {escape(str(code['code']))}</b>",
+        f"المدة: {int(code['duration_days'])} يوم | الاستخدام: {int(code['used_count'])}/{int(code['max_uses'])}",
+        f"الحالة: {escape(str(code['status']))}",
+        f"المشتركون: <b>{total_users}</b>",
+        "",
+    ]
+    for request in item["requests"]:
+        name = " ".join(
+            value for value in (request.get("first_name"), request.get("last_name")) if value
+        ) or "بدون اسم"
+        username = f" (@{escape(str(request['username']))})" if request.get("username") else ""
+        phone = escape(str(request.get("phone") or "غير مسجل"))
+        lines.append(
+            f"• {escape(name)}{username} — <code>{int(request['user_id'])}</code>\n"
+            f"  الهاتف: <code>{phone}</code>"
+        )
+    if not total_users:
+        lines.append("لم يشترك أحد عبر هذا الكود بعد.")
+    elif not item["requests"]:
+        lines.append("لا يوجد مشترك في هذه الصفحة.")
+    rows = []
+    user_pages = max(1, (total_users + GIFT_CODE_USERS_PAGE_SIZE - 1) // GIFT_CODE_USERS_PAGE_SIZE)
+    navigation = []
+    if user_page > 0:
+        navigation.append(InlineKeyboardButton(
+            "⬅️ السابق", callback_data=f"adm_gift:detail:{code_index}:{user_page - 1}"
+        ))
+    if user_page + 1 < user_pages:
+        navigation.append(InlineKeyboardButton(
+            "التالي ➡️", callback_data=f"adm_gift:detail:{code_index}:{user_page + 1}"
+        ))
+    if navigation:
+        rows.append(navigation)
+    rows.append([InlineKeyboardButton(
+        "🔙 سجل الأكواد", callback_data=f"adm_gift:history:{code_index // GIFT_CODES_PAGE_SIZE}"
+    )])
+    return "\n".join(lines), InlineKeyboardMarkup(rows)
 
 
 async def _safe_edit_gift_view(query, text: str, keyboard: InlineKeyboardMarkup) -> None:
@@ -1542,7 +1517,6 @@ async def handle_gift_admin_input(update: Update, context: ContextTypes.DEFAULT_
             parse_mode=ParseMode.HTML,
             reply_markup=InlineKeyboardMarkup(
                 [
-                    [InlineKeyboardButton("طلبات الأكواد", callback_data="adm_gift:list")],
                     [InlineKeyboardButton("🔙 رجوع إلى أكواد الهدية", callback_data="adm_gift:menu")],
                 ]
             ),
@@ -2266,69 +2240,17 @@ async def handle_admin_callback(update: Update, context: ContextTypes.DEFAULT_TY
     if data.startswith("adm_gift:"):
         parts = data.split(":")
         action = parts[1] if len(parts) > 1 else ""
-        actor_id = update.effective_user.id
         if action == "menu":
             text, keyboard = gift_codes_menu_view()
             await _safe_edit_gift_view(query, text, keyboard)
             return
-        if action == "list":
-            page = int(parts[2]) if len(parts) >= 3 and parts[2].isdigit() else 0
-            text, keyboard = gift_requests_view(page)
-            await _safe_edit_gift_view(query, text, keyboard)
-            return
-        if action == "approve_all":
-            count = db_count_gift_requests("pending")
-            if not count:
-                await query.answer("لا توجد طلبات معلقة.", show_alert=True)
-                text, keyboard = gift_requests_view()
-                await _safe_edit_gift_view(query, text, keyboard)
-                return
-            text, keyboard = gift_bulk_confirmation_view(count)
-            await _safe_edit_gift_view(query, text, keyboard)
-            return
-        if action == "cancel_all":
-            text, keyboard = gift_requests_view()
-            await _safe_edit_gift_view(query, text, keyboard)
-            return
-        if action == "confirm_all":
-            items = db_approve_all_gift_requests(actor_id)
-            notified = 0
-            failed = 0
-            for item in items:
-                try:
-                    db_grant_subscription_silently(
-                        int(item["user_id"]), actor_id, int(item["duration_days"])
-                    )
-                    try:
-                        await context.bot.send_message(
-                            int(item["user_id"]), "✅ تم تفعيل اشتراكك عبر كود الهدية."
-                        )
-                        await send_phone_confirmation(context.bot, int(item["user_id"]))
-                        notified += 1
-                    except TelegramError:
-                        failed += 1
-                        logger.warning(
-                            "Gift bulk activation succeeded but notification failed for user %s",
-                            item["user_id"],
-                            exc_info=True,
-                        )
-                except Exception:
-                    failed += 1
-                    logger.exception(
-                        "Gift bulk activation failed for user %s", item["user_id"]
-                    )
-            await query.answer(f"تمت معالجة {len(items)} طلبًا.")
-            summary = (
-                f"✅ تمت الموافقة على <b>{len(items)}</b> طلبًا وتفعيل الاشتراكات.\n"
-                f"تم إرسال الإشعارات إلى <b>{notified}</b> مستخدمًا."
-            )
-            if failed:
-                summary += f"\n⚠️ تعذر الإرسال أو التفعيل لـ <b>{failed}</b> مستخدمين."
-            text, keyboard = gift_requests_view()
-            await _safe_edit_gift_view(query, summary + "\n\n" + text, keyboard)
-            return
         if action == "history":
-            text, keyboard = gift_codes_history_view()
+            page = int(parts[2]) if len(parts) >= 3 and parts[2].isdigit() else 0
+            text, keyboard = gift_codes_history_view(page)
+            await _safe_edit_gift_view(query, text, keyboard)
+            return
+        if action == "detail" and len(parts) == 4 and parts[2].isdigit() and parts[3].isdigit():
+            text, keyboard = gift_code_detail_view(int(parts[2]), int(parts[3]))
             await _safe_edit_gift_view(query, text, keyboard)
             return
         if action == "create":
@@ -2337,7 +2259,7 @@ async def handle_admin_callback(update: Update, context: ContextTypes.DEFAULT_TY
                 query,
                 "أرسل كود الهدية كما تريد (أحرف أو أرقام، وسيُحفظ بأحرف كبيرة).",
                 InlineKeyboardMarkup(
-                    [[InlineKeyboardButton("إلغاء", callback_data="adm_gift:list")]]
+                    [[InlineKeyboardButton("إلغاء", callback_data="adm_gift:menu")]]
                 ),
             )
             return
@@ -2351,7 +2273,7 @@ async def handle_admin_callback(update: Update, context: ContextTypes.DEFAULT_TY
                     query,
                     "أرسل رابط العرض الذي تريد ربطه بهذا الكود.",
                     InlineKeyboardMarkup(
-                        [[InlineKeyboardButton("إلغاء", callback_data="adm_gift:list")]]
+                        [[InlineKeyboardButton("إلغاء", callback_data="adm_gift:menu")]]
                     ),
                 )
                 return
@@ -2362,36 +2284,9 @@ async def handle_admin_callback(update: Update, context: ContextTypes.DEFAULT_TY
                 query,
                 "أرسل عدد الأشخاص المسموح لهم باستخدام الكود.",
                 InlineKeyboardMarkup(
-                    [[InlineKeyboardButton("إلغاء", callback_data="adm_gift:list")]]
+                    [[InlineKeyboardButton("إلغاء", callback_data="adm_gift:menu")]]
                 ),
             )
-            return
-        if action in {"approve", "reject"} and len(parts) in {3, 4}:
-            item = db_decide_gift_request(int(parts[2]), actor_id, action == "approve")
-            if not item:
-                await query.answer("تمت معالجة الطلب سابقًا.", show_alert=True)
-                return
-            if action == "approve":
-                db_grant_subscription_silently(int(item["user_id"]), actor_id, int(item["duration_days"]))
-                try:
-                    await context.bot.send_message(
-                        int(item["user_id"]),
-                        "✅ تم تفعيل اشتراكك عبر كود الهدية.",
-                    )
-                    await send_phone_confirmation(context.bot, int(item["user_id"]))
-                except TelegramError:
-                    logger.warning("Gift activation succeeded but notification failed for user %s", item["user_id"], exc_info=True)
-                notice = "✅ تمت الموافقة وتفعيل الاشتراك وإبلاغ المستخدم."
-            else:
-                try:
-                    await context.bot.send_message(int(item["user_id"]), "❌ تم رفض طلب الاشتراك عبر كود الهدية.")
-                except TelegramError:
-                    logger.warning("Gift rejection succeeded but notification failed for user %s", item["user_id"], exc_info=True)
-                notice = "❌ تم رفض الطلب وإبلاغ المستخدم."
-            await query.answer(notice)
-            page = int(parts[3]) if len(parts) == 4 and parts[3].isdigit() else 0
-            text, keyboard = gift_requests_view(page)
-            await _safe_edit_gift_view(query, text, keyboard)
             return
     if data.startswith("adm_sub:"):
         parts = data.split(":")
