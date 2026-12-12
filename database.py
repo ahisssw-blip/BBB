@@ -6574,8 +6574,11 @@ def db_list_gift_code_history(
     users_per_code: int = 50,
     offset: int = 0,
     user_offset: int = 0,
+    request_group: str = "completed",
 ) -> list[dict[str, Any]]:
-    """Return a page of gift codes with a page of their successfully redeemed users."""
+    """Return code history with a paged completed or phone-verified user list."""
+    if request_group not in {"completed", "verified"}:
+        raise ValueError("Unsupported gift request group")
     with db_lock:
         conn = get_db()
         code_offset = max(0, int(offset))
@@ -6585,13 +6588,17 @@ def db_list_gift_code_history(
         ).fetchall()
         result = []
         for code in codes:
+            status_clause = (
+                "r.status='approved'"
+                if request_group == "completed"
+                else "r.status='pending' AND TRIM(COALESCE(r.phone,''))<>''"
+            )
             requests = conn.execute(
                 """SELECT r.id,r.user_id,r.status,r.created_at,r.decided_at,
                           COALESCE(NULLIF(r.phone,''),u.phone,'') AS phone,
                           u.username,u.first_name,u.last_name
                    FROM gift_subscription_requests r LEFT JOIN users u ON u.user_id=r.user_id
-                   WHERE r.code=? AND r.status='approved'
-                   ORDER BY r.id DESC LIMIT ? OFFSET ?""",
+                   WHERE r.code=? AND """ + status_clause + " ORDER BY r.id DESC LIMIT ? OFFSET ?",
                 (
                     code["code"],
                     max(1, min(int(users_per_code), 100)),
@@ -6599,6 +6606,16 @@ def db_list_gift_code_history(
                 ),
             ).fetchall()
             request_count = conn.execute(
+                "SELECT COUNT(*) FROM gift_subscription_requests r WHERE r.code=? AND "
+                + status_clause,
+                (code["code"],),
+            ).fetchone()[0]
+            verified_count = conn.execute(
+                """SELECT COUNT(*) FROM gift_subscription_requests
+                   WHERE code=? AND status='pending' AND TRIM(COALESCE(phone,''))<>''""",
+                (code["code"],),
+            ).fetchone()[0]
+            completed_count = conn.execute(
                 "SELECT COUNT(*) FROM gift_subscription_requests WHERE code=? AND status='approved'",
                 (code["code"],),
             ).fetchone()[0]
@@ -6607,6 +6624,8 @@ def db_list_gift_code_history(
                     "code": dict(code),
                     "requests": [dict(row) for row in requests],
                     "request_count": int(request_count),
+                    "completed_count": int(completed_count),
+                    "verified_count": int(verified_count),
                 }
             )
         return result
