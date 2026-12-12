@@ -6,6 +6,7 @@ import json
 import logging
 import re
 import sqlite3
+import asyncio
 from typing import Any
 
 from telegram import (
@@ -14,6 +15,7 @@ from telegram import (
     InlineKeyboardMarkup,
     LinkPreviewOptions,
     Message,
+    MessageEntity,
     Update,
 )
 from telegram.constants import ChatType
@@ -34,6 +36,8 @@ from database import (
     db_get_publisher_template,
     db_get_publisher_templates,
     db_get_post_reaction_counts,
+    db_get_post_reaction_log,
+    db_upsert_user,
     db_set_post_reaction,
     db_set_publisher_template,
     db_toggle_publisher_channel,
@@ -124,6 +128,7 @@ def _channels_keyboard(channels: list[Any], select: bool = False) -> InlineKeybo
         rows.append([InlineKeyboardButton(label, callback_data=data)])
     if select:
         rows.append([InlineKeyboardButton("🧩 قوالب النشر لكل قناة", callback_data="pub:templates")])
+        rows.append([InlineKeyboardButton("💖 سجل المعجبين", callback_data="pub:fans:0")])
         rows.append([InlineKeyboardButton("✏️ تعديل منشور", callback_data="pub:edit_post")])
     rows.append(
         [
@@ -142,6 +147,7 @@ def _draft(context: ContextTypes.DEFAULT_TYPE) -> dict[str, Any]:
         {
             "chat_id": None,
             "text": "",
+            "text_entities": [],
             "media": [],
             "blur": False,
             "disable_preview": False,
@@ -369,6 +375,24 @@ def _reaction_keyboard(draft: dict[str, Any]) -> InlineKeyboardMarkup:
         ]
     )
     rows.append([InlineKeyboardButton("🔙 رجوع للخيارات", callback_data="pub:options")])
+    return InlineKeyboardMarkup(rows)
+
+
+def _serialized_entities(entities: list[MessageEntity] | None) -> list[dict[str, Any]]:
+    return [entity.to_dict() for entity in (entities or [])]
+
+
+def _restored_entities(raw: list[dict[str, Any]], bot: Any) -> list[MessageEntity] | None:
+    return [entity for item in raw if (entity := MessageEntity.de_json(item, bot))] or None
+
+
+def _fans_keyboard(offset: int, total: int, page_size: int = 10) -> InlineKeyboardMarkup:
+    rows = []
+    if offset > 0:
+        rows.append([InlineKeyboardButton("⬅️ السابق", callback_data=f"pub:fans:{max(0, offset-page_size)}")])
+    if offset + page_size < total:
+        rows.append([InlineKeyboardButton("التالي ➡️", callback_data=f"pub:fans:{offset+page_size}")])
+    rows.append([InlineKeyboardButton("🔙 صفحة إنشاء منشور", callback_data="pub:create_post_page")])
     return InlineKeyboardMarkup(rows)
 
 
@@ -616,6 +640,32 @@ async def callback_router(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
         await query.answer()
         await _safe_edit(query, "اختر القناة التي تريد تعديل قالبها:", _template_channels_keyboard())
         return TEMPLATE_MENU
+    if data.startswith("pub:fans:"):
+        try:
+            offset = max(0, int(data.rsplit(":", 1)[1]))
+        except ValueError:
+            offset = 0
+        rows, total = db_get_post_reaction_log(limit=10, offset=offset)
+        if rows:
+            cards = []
+            for row in rows:
+                name = " ".join(part for part in (row["first_name"], row["last_name"]) if part).strip()
+                username = f"@{row['username']}" if row["username"] else "غير متوفر"
+                phone = f"\nرقم الهاتف: {row['phone']}" if row["phone"] else ""
+                title = row["channel_title"] or str(row["chat_id"])
+                emoji = REACTIONS.get(row["reaction"], row["reaction"])
+                cards.append(
+                    f"{emoji} {name or 'اسم غير متوفر'}\n"
+                    f"اليوزرنيم: {username}\n"
+                    f"معرّف Telegram: {row['user_id']}{phone}\n"
+                    f"المنشور: {title} — {row['message_id']}"
+                )
+            text = f"💖 سجل المعجبين — {total} تفاعل مسجل\n\n" + "\n\n".join(cards)
+        else:
+            text = "💖 سجل المعجبين\n\nلا توجد تفاعلات مسجلة حتى الآن."
+        await query.answer()
+        await _safe_edit(query, text, _fans_keyboard(offset, total))
+        return CHOOSE_CHANNEL
     if data == "pub:create_post_page":
         context.user_data.pop("publisher_template_draft", None)
         channels = _eligible_channels()
@@ -802,7 +852,7 @@ async def callback_router(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
     if data == "pub:add_text":
         await query.answer()
         context.user_data["publisher_prompt_message_id"] = query.message.message_id
-        await _safe_edit(query, "أرسل نص المنشور كما تريد ظهوره تمامًا. لن أطبّق HTML أو Markdown.", _cancel_keyboard())
+        await _safe_edit(query, "أرسل نص المنشور مع تنسيقه في تيليجرام؛ سيُحفظ العريض والمائل والروابط والتنسيقات المدعومة كما هي.", _cancel_keyboard())
         return WAIT_TEXT
     if data == "pub:add_media":
         draft["media"] = draft.get("media", [])
@@ -923,11 +973,12 @@ async def receive_channel(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
 async def receive_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
     message = update.effective_message
     _draft(context)["text"] = message.text or ""
+    _draft(context)["text_entities"] = _serialized_entities(message.entities)
     await _delete_input(message)
     await _show_prompt_result(
         update,
         context,
-        "تم حفظ النص كما هو دون أي تنسيق.",
+        "تم حفظ النص وتنسيقه كما أرسلته.",
         _options_keyboard(_draft(context)),
     )
     return OPTIONS
@@ -938,9 +989,19 @@ async def receive_media(update: Update, context: ContextTypes.DEFAULT_TYPE) -> i
     draft = _draft(context)
     item = None
     if message.photo:
-        item = {"kind": "photo", "file_id": message.photo[-1].file_id, "caption": message.caption or ""}
+        item = {
+            "kind": "photo",
+            "file_id": message.photo[-1].file_id,
+            "caption": message.caption or "",
+            "caption_entities": _serialized_entities(message.caption_entities),
+        }
     elif message.video:
-        item = {"kind": "video", "file_id": message.video.file_id, "caption": message.caption or ""}
+        item = {
+            "kind": "video",
+            "file_id": message.video.file_id,
+            "caption": message.caption or "",
+            "caption_entities": _serialized_entities(message.caption_entities),
+        }
     if not item:
         await _delete_input(message)
         await _show_prompt_result(
@@ -1196,9 +1257,15 @@ async def _publish(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
         if media:
             item = media[0]
             caption = draft["text"] or item["caption"]
+            caption_entities = (
+                _restored_entities(draft.get("text_entities", []), context.bot)
+                if draft["text"]
+                else _restored_entities(item.get("caption_entities", []), context.bot)
+            )
             kwargs = {
                 "chat_id": chat_id,
                 "caption": caption or None,
+                "caption_entities": caption_entities,
                 "reply_markup": markup,
                 "disable_notification": False,
                 "has_spoiler": draft["blur"],
@@ -1211,6 +1278,7 @@ async def _publish(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
             sent = await context.bot.send_message(
                 chat_id=chat_id,
                 text=draft["text"],
+                entities=_restored_entities(draft.get("text_entities", []), context.bot),
                 reply_markup=markup,
                 link_preview_options=LinkPreviewOptions(is_disabled=draft["disable_preview"]),
             )
@@ -1258,6 +1326,7 @@ async def handle_post_reaction(update: Update, context: ContextTypes.DEFAULT_TYP
         if key not in configured:
             await query.answer("هذا التفاعل غير مفعّل.", show_alert=True)
             return
+        await asyncio.to_thread(db_upsert_user, update.effective_user)
         counts = db_set_post_reaction(query.message.chat.id, query.message.message_id, update.effective_user.id, key)
         await query.answer("تم تسجيل تفاعلك.")
         buttons = json.loads(record["buttons_json"] or "[]")
