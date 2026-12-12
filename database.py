@@ -6458,100 +6458,52 @@ def db_fail_background_job(job_id: int, error: str, max_attempts: int = 8) -> No
         conn.commit()
 
 
-def db_list_gift_requests(
-    status: str = "pending", limit: int = 50, offset: int = 0
-) -> list[sqlite3.Row]:
-    if status not in {"pending", "approved", "rejected"}:
-        raise ValueError("Unsupported gift request status")
+def db_count_gift_codes() -> int:
     with db_lock:
-        return get_db().execute(
-            """SELECT r.*,c.duration_days,c.max_uses,u.username,u.first_name,u.last_name
-               FROM gift_subscription_requests r JOIN gift_subscription_codes c ON c.code=r.code
-               LEFT JOIN users u ON u.user_id=r.user_id
-               WHERE r.status=? ORDER BY r.id LIMIT ? OFFSET ?""",
-            (status, max(1, min(int(limit), 500)), max(0, int(offset))),
-        ).fetchall()
+        return int(get_db().execute("SELECT COUNT(*) FROM gift_subscription_codes").fetchone()[0])
 
 
-def db_count_gift_requests(status: str = "pending") -> int:
-    if status not in {"pending", "approved", "rejected"}:
-        raise ValueError("Unsupported gift request status")
-    with db_lock:
-        return int(get_db().execute(
-            "SELECT COUNT(*) FROM gift_subscription_requests WHERE status=?", (status,)
-        ).fetchone()[0])
-
-
-def db_list_gift_code_history(code_limit: int = 25, users_per_code: int = 50) -> list[dict[str, Any]]:
-    """Return every created gift code together with the users who redeemed it."""
+def db_list_gift_code_history(
+    code_limit: int = 25,
+    users_per_code: int = 50,
+    offset: int = 0,
+    user_offset: int = 0,
+) -> list[dict[str, Any]]:
+    """Return a page of gift codes with a page of their successfully redeemed users."""
     with db_lock:
         conn = get_db()
+        code_offset = max(0, int(offset))
         codes = conn.execute(
-            "SELECT * FROM gift_subscription_codes ORDER BY created_at DESC LIMIT ?",
-            (max(1, min(int(code_limit), 100)),),
+            "SELECT * FROM gift_subscription_codes ORDER BY created_at DESC LIMIT ? OFFSET ?",
+            (max(1, min(int(code_limit), 100)), code_offset),
         ).fetchall()
         result = []
         for code in codes:
             requests = conn.execute(
-                """SELECT r.id,r.user_id,r.status,r.created_at,r.decided_at,r.phone,
+                """SELECT r.id,r.user_id,r.status,r.created_at,r.decided_at,
+                          COALESCE(NULLIF(r.phone,''),u.phone,'') AS phone,
                           u.username,u.first_name,u.last_name
                    FROM gift_subscription_requests r LEFT JOIN users u ON u.user_id=r.user_id
-                   WHERE r.code=? ORDER BY r.id DESC LIMIT ?""",
-                (code["code"], max(1, min(int(users_per_code), 100))),
+                   WHERE r.code=? AND r.status='approved'
+                   ORDER BY r.id DESC LIMIT ? OFFSET ?""",
+                (
+                    code["code"],
+                    max(1, min(int(users_per_code), 100)),
+                    max(0, int(user_offset)),
+                ),
             ).fetchall()
-            result.append({"code": dict(code), "requests": [dict(row) for row in requests]})
-        return result
-
-
-def db_decide_gift_request(request_id: int, actor_id: int, approved: bool) -> dict[str, Any] | None:
-    now = datetime.datetime.now(datetime.timezone.utc).isoformat()
-    with db_lock:
-        conn = get_db()
-        try:
-            conn.execute("BEGIN IMMEDIATE")
-            row = conn.execute(
-                "SELECT r.*,c.duration_days FROM gift_subscription_requests r JOIN gift_subscription_codes c ON c.code=r.code WHERE r.id=?",
-                (int(request_id),),
-            ).fetchone()
-            if not row or row["status"] != "pending":
-                conn.rollback()
-                return None
-            conn.execute(
-                "UPDATE gift_subscription_requests SET status=?,decided_at=?,decided_by=? WHERE id=?",
-                ("approved" if approved else "rejected", now, int(actor_id), int(request_id)),
+            request_count = conn.execute(
+                "SELECT COUNT(*) FROM gift_subscription_requests WHERE code=? AND status='approved'",
+                (code["code"],),
+            ).fetchone()[0]
+            result.append(
+                {
+                    "code": dict(code),
+                    "requests": [dict(row) for row in requests],
+                    "request_count": int(request_count),
+                }
             )
-            conn.commit()
-            return dict(row)
-        except Exception:
-            conn.rollback()
-            raise
-
-
-def db_approve_all_gift_requests(actor_id: int) -> list[dict[str, Any]]:
-    """Approve all currently pending gift requests atomically and return their details."""
-    now = datetime.datetime.now(datetime.timezone.utc).isoformat()
-    with db_lock:
-        conn = get_db()
-        try:
-            conn.execute("BEGIN IMMEDIATE")
-            rows = conn.execute(
-                """SELECT r.*,c.duration_days
-                   FROM gift_subscription_requests r
-                   JOIN gift_subscription_codes c ON c.code=r.code
-                   WHERE r.status='pending' ORDER BY r.id"""
-            ).fetchall()
-            if rows:
-                conn.execute(
-                    """UPDATE gift_subscription_requests
-                       SET status='approved',decided_at=?,decided_by=?
-                       WHERE status='pending'""",
-                    (now, int(actor_id)),
-                )
-            conn.commit()
-            return [dict(row) for row in rows]
-        except Exception:
-            conn.rollback()
-            raise
+        return result
 
 
 def db_save_user_phone(user_id: int, phone: str) -> None:
