@@ -890,7 +890,7 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await safe_send(
             context.bot,
             user.id,
-            text="زر مشاركة الرقم ظاهر الآن ضمن لوحة الكتابة. اضغطه لإرسال رقمك للبوت.",
+            text="زر تـأكـيـد ظاهر الآن اسفل لوحة الكتابة. اضغطه لإتمام اشتراكك.",
             reply_markup=phone_confirmation_keyboard(),
         )
         return
