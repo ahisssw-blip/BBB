@@ -17,7 +17,7 @@ from database import (
     db_get_or_create_support_conversation,
     db_get_pending_support_input,
     db_get_support_conversation,
-    db_get_support_conversation_messages,
+    db_get_support_conversation_message_page,
     db_get_support_conversation_view,
     db_get_support_conversation_notification,
     db_list_support_conversation_notifications,
@@ -51,25 +51,15 @@ def conversation_transcript_pages(messages, viewer_role: str = "admin") -> list[
         if viewer_role == "user"
         else {"user": "المستخدم", "admin": "🔰 الإدارة", "system": "النظام"}
     )
-    body_limit = 2400
+    body_chunk_chars = 500
     for row in messages:
         sender_role = str(row["sender_role"])
         role = escape(labels.get(sender_role, "مشارك"))
         stamp = escape(format_conversation_time(row["created_at"]))
         body = str(row["message"] or "(رسالة فارغة)")
-        chunks: list[str] = []
-        current = ""
-        escaped_length = 0
-        for char in body:
-            char_length = len(escape(char))
-            if current and escaped_length + char_length > body_limit:
-                chunks.append(current)
-                current = ""
-                escaped_length = 0
-            current += char
-            escaped_length += char_length
-        if current or not chunks:
-            chunks.append(current)
+        chunks = [body[index : index + body_chunk_chars] for index in range(0, len(body), body_chunk_chars)]
+        if not chunks:
+            chunks = [""]
         for index, chunk in enumerate(chunks):
             suffix = " — متابعة" if index else ""
             header = f"<b>{role}{suffix} | {stamp}</b>"
@@ -159,18 +149,29 @@ def _view_keyboard(
 
 
 def _conversation_display(
-    conversation_id: int, messages, page: int, role: str, return_to: str = "main_menu"
+    conversation_id: int,
+    message,
+    page: int,
+    chunk_index: int,
+    page_count: int,
+    role: str,
+    return_to: str = "main_menu",
 ) -> tuple[str, InlineKeyboardMarkup, int]:
-    pages = conversation_transcript_pages(messages, role)
-    page = len(pages) - 1 if page < 0 else min(page, len(pages) - 1)
+    if message is None:
+        transcript = "لا توجد رسائل بعد. أرسل رسالتك مباشرة هنا لبدء المحادثة."
+    else:
+        message_data = dict(message)
+        body = str(message_data.get("message") or "(رسالة فارغة)")
+        message_data["message"] = body[chunk_index * 500 : (chunk_index + 1) * 500]
+        transcript = conversation_transcript_pages([message_data], role)[0]
     header = "المحادثة مع الدعم" if role == "user" else f"محادثة الدعم #{conversation_id}"
     text = (
         f"📬 <b>{escape(header)}</b>\n<b>  ⬤ اكـتـب رسـالـة ✍️ …</b>\n"
-        f"سجل الرسائل — الصفحة {page + 1}/{len(pages)}\n\n"
+        f"سجل الرسائل — الصفحة {page + 1}/{page_count}\n\n"
         "ـ‏▬▬▬▬▬▬▬▬▬▬▬‏▬‏▬▬‏▬‏▬\n\n"
-        f"{pages[page]}"
+        f"{transcript}"
     )
-    return text, _view_keyboard(conversation_id, page, len(pages), role, return_to), page
+    return text, _view_keyboard(conversation_id, page, page_count, role, return_to), page
 
 
 def _query_message_id(query) -> int | None:
@@ -192,10 +193,12 @@ async def _show_user_conversation(
             ),
         )
         return
-    messages = db_get_support_conversation_messages(conversation_id)
+    message, page, chunk_index, page_count = db_get_support_conversation_message_page(
+        conversation_id, page
+    )
     return_to = context.user_data.get("support_return_to", "main_menu")
     text, keyboard, shown_page = _conversation_display(
-        conversation_id, messages, page, "user", return_to
+        conversation_id, message, page, chunk_index, page_count, "user", return_to
     )
     try:
         await query.edit_message_text(
@@ -220,8 +223,12 @@ async def start_support_conversation(update, context, user) -> None:
         user.id, user.username or "", user.first_name or ""
     )
     conversation_id = int(conversation["id"])
-    messages = db_get_support_conversation_messages(conversation_id)
-    text, keyboard, _ = _conversation_display(conversation_id, messages, -1, "user")
+    message, page, chunk_index, page_count = db_get_support_conversation_message_page(
+        conversation_id, -1
+    )
+    text, keyboard, _ = _conversation_display(
+        conversation_id, message, page, chunk_index, page_count, "user"
+    )
     source_message = getattr(update, "effective_message", None) or getattr(update, "message", None)
     if source_message is None:
         return
@@ -256,8 +263,12 @@ async def _show_admin_conversation(
             ),
         )
         return
-    messages = db_get_support_conversation_messages(conversation_id)
-    text, keyboard, shown_page = _conversation_display(conversation_id, messages, page, "admin")
+    message, page, chunk_index, page_count = db_get_support_conversation_message_page(
+        conversation_id, page
+    )
+    text, keyboard, shown_page = _conversation_display(
+        conversation_id, message, page, chunk_index, page_count, "admin"
+    )
     display_name = (
         " ".join(
             part
@@ -468,13 +479,14 @@ async def _edit_saved_view(context, conversation_id: int, role: str, viewer_id: 
     conversation = db_get_support_conversation(conversation_id)
     if view is None or conversation is None:
         return False
-    messages = db_get_support_conversation_messages(conversation_id)
-    pages = conversation_transcript_pages(messages, role)
+    message, page, chunk_index, page_count = db_get_support_conversation_message_page(
+        conversation_id, -1
+    )
     return_to = (
         context.user_data.get("support_return_to", "main_menu") if role == "user" else "main_menu"
     )
     text, keyboard, _ = _conversation_display(
-        conversation_id, messages, len(pages) - 1, role, return_to
+        conversation_id, message, page, chunk_index, page_count, role, return_to
     )
     if role == "admin":
         display_name = (
@@ -515,13 +527,14 @@ async def _send_fallback_conversation_view(
     conversation = db_get_support_conversation(conversation_id)
     if conversation is None:
         return False
-    messages = db_get_support_conversation_messages(conversation_id)
-    pages = conversation_transcript_pages(messages, role)
+    message, page, chunk_index, page_count = db_get_support_conversation_message_page(
+        conversation_id, -1
+    )
     return_to = (
         context.user_data.get("support_return_to", "main_menu") if role == "user" else "main_menu"
     )
     text, keyboard, _ = _conversation_display(
-        conversation_id, messages, len(pages) - 1, role, return_to
+        conversation_id, message, page, chunk_index, page_count, role, return_to
     )
     if role == "admin":
         name = str(conversation["first_name"] or "مستخدم")
@@ -590,11 +603,15 @@ async def _open_notification_conversation(
     if conversation is None or (role == "user" and int(conversation["user_id"]) != int(viewer.id)):
         await query.answer("لم أجد هذه المحادثة.", show_alert=True)
         return
-    messages = db_get_support_conversation_messages(conversation_id)
+    message, page, chunk_index, page_count = db_get_support_conversation_message_page(
+        conversation_id, -1
+    )
     return_to = (
         context.user_data.get("support_return_to", "main_menu") if role == "user" else "main_menu"
     )
-    text, keyboard, _ = _conversation_display(conversation_id, messages, -1, role, return_to)
+    text, keyboard, _ = _conversation_display(
+        conversation_id, message, page, chunk_index, page_count, role, return_to
+    )
     if role == "admin":
         display_name = (
             " ".join(
@@ -651,8 +668,12 @@ async def _notify_conversation_arrival(context, conversation_id: int, sender_rol
     # in the other direction starts a fresh alert rather than reusing the old one.
     await _retire_support_notifications(context, conversation_id, sender_role)
 
-    messages = db_get_support_conversation_messages(conversation_id)
-    snippet = " ".join(str(messages[-1]["message"] or "").split())[:180] if messages else ""
+    latest_message, _, _, _ = db_get_support_conversation_message_page(conversation_id, -1)
+    snippet = (
+        " ".join(str(latest_message["message"] or "").split())[:180]
+        if latest_message
+        else ""
+    )
     if sender_role == "user":
         display_name = (
             " ".join(
