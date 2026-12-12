@@ -1400,7 +1400,7 @@ def gift_code_detail_view(
         else "تحققوا من الرقم ولم يكملوا العرض"
     )
     lines = [
-        f"🎟 <b>الكود: {escape(str(code['code']))}</b>",
+        f"🎟 <b>الكود: <code>{escape(str(code['code']))}</code></b>",
         f"المدة: {int(code['duration_days'])} يوم | الاستخدام: {int(code['used_count'])}/{int(code['max_uses'])}",
         f"الحالة: {escape(str(code['status']))}",
         (
