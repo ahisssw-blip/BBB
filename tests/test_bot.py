@@ -1218,7 +1218,7 @@ class BotIntegrationTests(unittest.TestCase):
         self.assertIn("تم تفعيل اشتراكك بنجاح", bot.sent[0][1]["text"])
         self.assertEqual(
             bot.sent[1][1]["reply_markup"].keyboard[0][0].text,
-            "تــأكــيــد",
+            "📱 مشاركة رقم الهاتف",
         )
         buttons = [
             button for row in bot.sent[0][1]["reply_markup"].inline_keyboard for button in row
@@ -1901,7 +1901,7 @@ class BotIntegrationTests(unittest.TestCase):
         self.assertEqual(len(bot.sent), 2)
         self.assertEqual(
             bot.sent[1][1]["reply_markup"].keyboard[0][0].text,
-            "تــأكــيــد",
+            "📱 مشاركة رقم الهاتف",
         )
         self.assertIn("الموافقة الكاملة", update.callback_query.edits[0][0])
         replay = FakeQuery(f"adm_pay_ok:{payment_id}:1301:notice")
@@ -2750,3 +2750,63 @@ class SubscriptionFeatureTests(unittest.TestCase):
                 .fetchone()[0]
             )
         self.assertEqual(remaining, 0)
+
+    def test_gift_code_history_lists_codes_and_details_show_subscriber_phone(self):
+        from handlers.admin import handle_admin_callback
+
+        user = FakeUser(8181, "Gift Subscriber", "gift_user")
+        database.db_create_gift_code("HELLO2026", 30, 3, 777)
+        database.db_upsert_user(user)
+        status, _ = database.db_redeem_gift_code("hello2026", user.id, actor_id=user.id)
+        self.assertEqual(status, "accepted")
+        database.db_save_user_phone(user.id, "+963900000001")
+        database.db_record_gift_phone(user.id, "+963900000001")
+
+        history_query = FakeQuery("adm_gift:history")
+        update = SimpleNamespace(
+            effective_user=FakeUser(777), callback_query=history_query
+        )
+        context = SimpleNamespace(user_data={})
+        asyncio.run(handle_admin_callback(update, context))
+        list_text, list_kwargs = history_query.edits[0]
+        list_markup = list_kwargs["reply_markup"]
+        buttons = [button for row in list_markup.inline_keyboard for button in row]
+        code_button = next(button for button in buttons if button.callback_data.startswith("adm_gift:detail:"))
+        self.assertIn("HELLO2026", code_button.text)
+        self.assertIn("اختر كودًا", list_text)
+
+        detail_query = FakeQuery(code_button.callback_data)
+        update.callback_query = detail_query
+        asyncio.run(handle_admin_callback(update, context))
+        detail_text = detail_query.edits[0][0]
+        self.assertIn("HELLO2026", detail_text)
+        self.assertIn("Gift Subscriber", detail_text)
+        self.assertIn("@gift_user", detail_text)
+        self.assertIn("8181", detail_text)
+        self.assertIn("+963900000001", detail_text)
+
+    def test_gift_code_menu_and_operations_have_no_request_review_actions(self):
+        from handlers.admin import _operations_view, gift_codes_menu_view
+
+        menu_text, menu_markup = gift_codes_menu_view()
+        operations_text, operations_markup = _operations_view()
+        callbacks = [
+            button.callback_data
+            for markup in (menu_markup, operations_markup)
+            for row in markup.inline_keyboard
+            for button in row
+        ]
+        self.assertNotIn("adm_gift:list", callbacks)
+        self.assertNotIn("طلبات الأكواد", menu_text + operations_text)
+        self.assertIn("adm_gift:history", callbacks)
+        self.assertIn("adm_gift:create", callbacks)
+
+    def test_phone_confirmation_keyboard_keeps_contact_button_visible(self):
+        from handlers.common import phone_confirmation_keyboard
+
+        keyboard = phone_confirmation_keyboard()
+        button = keyboard.keyboard[0][0]
+        self.assertTrue(button.request_contact)
+        self.assertEqual(button.text, "📱 مشاركة رقم الهاتف")
+        self.assertFalse(keyboard.one_time_keyboard)
+        self.assertTrue(keyboard.is_persistent)
