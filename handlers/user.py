@@ -1,5 +1,6 @@
 """User-facing command, message, and callback handlers."""
 
+import asyncio
 import hashlib
 import logging
 import sqlite3
@@ -138,7 +139,7 @@ async def clear_waiting_inputs(update: Update, context: ContextTypes.DEFAULT_TYP
 
     role = "admin" if user.id in ADMIN_IDS else "user"
     try:
-        db_clear_support_input_mode(role, user.id)
+        await asyncio.to_thread(db_clear_support_input_mode, role, user.id)
     except sqlite3.OperationalError as exc:
         if "no such table: support_conversation_views" not in str(exc).lower():
             raise
@@ -148,7 +149,6 @@ async def clear_waiting_inputs(update: Update, context: ContextTypes.DEFAULT_TYP
 async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user = update.effective_user
     await clear_waiting_inputs(update, context)
-    db_clear_support_input_mode("user", user.id)
     context.user_data.pop("offer_waiting_payment_id", None)
     context.user_data.pop("temporary_payment_token", None)
     context.user_data.pop("pay_method", None)
@@ -158,9 +158,9 @@ async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     context.user_data.pop("broadcast_temp_minutes", None)
     context.user_data.pop("broadcast_flow", None)
     context.user_data.pop("support_action", None)
-    db_upsert_user(user)
+    await asyncio.to_thread(db_upsert_user, user)
 
-    if is_user_banned(user.id):
+    if await asyncio.to_thread(is_user_banned, user.id):
         await update.message.reply_text(TEXT["banned_notice"])
         return
 
@@ -218,7 +218,7 @@ async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
 async def cmd_help(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user = update.effective_user
     await clear_waiting_inputs(update, context)
-    db_clear_support_input_mode("user", user.id)
+    await asyncio.to_thread(db_clear_support_input_mode, "user", user.id)
     context.user_data.pop("temporary_payment_token", None)
     context.user_data.pop("pay_method", None)
     context.user_data.pop("sub_type", None)
@@ -227,7 +227,7 @@ async def cmd_help(update: Update, context: ContextTypes.DEFAULT_TYPE):
     context.user_data.pop("broadcast_temp_minutes", None)
     context.user_data.pop("broadcast_flow", None)
     context.user_data.pop("support_action", None)
-    if is_user_banned(user.id):
+    if await asyncio.to_thread(is_user_banned, user.id):
         await update.message.reply_text(TEXT["banned_notice"])
         return
     if user.id in ADMIN_IDS:
@@ -851,7 +851,7 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     context.user_data.pop("sub_type", None)
     if not (user.id in ADMIN_IDS and data.startswith(("bcast:", "adm_gift:"))):
         context.user_data.pop("admin_action", None)
-    if is_user_banned(user.id):
+    if await asyncio.to_thread(is_user_banned, user.id):
         await _safe_query_answer(query, "عذراً .. حاول في وقت آخر.", show_alert=True)
         return
     admin_answers_callback = user.id in ADMIN_IDS and (
@@ -898,7 +898,7 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if data in ("main_menu", "back_to_start"):
         from database import db_clear_support_input_mode
 
-        db_clear_support_input_mode("user", user.id)
+        await asyncio.to_thread(db_clear_support_input_mode, "user", user.id)
         context.user_data["waiting_code"] = False
         for key in (
             "temporary_payment_token",
