@@ -1861,6 +1861,15 @@ class BotIntegrationTests(unittest.TestCase):
         self.assertNotIn("gift_waiting_code", context.user_data)
         asyncio.run(main.cmd_start(update, SimpleNamespace(user_data={}, args=[])))
 
+    def test_waiting_input_cancel_handler_is_awaitable(self):
+        update = SimpleNamespace(effective_user=FakeUser(1151), callback_query=None)
+        context = SimpleNamespace(user_data={"gift_waiting_code": True, "waiting_code": True})
+
+        asyncio.run(main.clear_waiting_inputs(update, context))
+
+        self.assertFalse(context.user_data["waiting_code"])
+        self.assertNotIn("gift_waiting_code", context.user_data)
+
     def test_12_help_command_points_to_support_memos(self):
         message = FakeMessage()
         update = SimpleNamespace(effective_user=FakeUser(1201), message=message)
