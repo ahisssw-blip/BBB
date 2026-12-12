@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+from contextlib import asynccontextmanager
 from html import escape
 from telegram import CopyTextButton, InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.error import BadRequest, TelegramError
@@ -12,7 +13,25 @@ logger = logging.getLogger(__name__)
 
 
 REFERRAL_START_PAYLOAD = "free_referrals"
-_invite_creation_lock = asyncio.Lock()
+_invite_creation_locks: dict[int, tuple[asyncio.Lock, int]] = {}
+_invite_locks_guard = asyncio.Lock()
+
+
+@asynccontextmanager
+async def _invite_lock_for_user(user_id: int):
+    async with _invite_locks_guard:
+        lock, references = _invite_creation_locks.get(user_id, (asyncio.Lock(), 0))
+        _invite_creation_locks[user_id] = (lock, references + 1)
+    try:
+        async with lock:
+            yield
+    finally:
+        async with _invite_locks_guard:
+            lock, references = _invite_creation_locks[user_id]
+            if references == 1:
+                del _invite_creation_locks[user_id]
+            else:
+                _invite_creation_locks[user_id] = (lock, references - 1)
 
 
 def _keyboard(
@@ -89,12 +108,14 @@ def _referral_explanation_view():
     )
 
 
-def _referral_details_view(user_id: int, page: int = 0):
+async def _referral_details_view(user_id: int, page: int = 0):
     page_size = 8
-    total = db.db_count_user_referrals(user_id)
+    total = await asyncio.to_thread(db.db_count_user_referrals, user_id)
     page_count = max(1, (total + page_size - 1) // page_size)
     page = max(0, min(int(page), page_count - 1))
-    referrals = db.db_list_user_referrals(user_id, page_size, page * page_size)
+    referrals = await asyncio.to_thread(
+        db.db_list_user_referrals, user_id, page_size, page * page_size
+    )
     labels = {
         "join_requested": "بانتظار قبول أدمن القناة",
         "counted": "محتسبة",
@@ -125,7 +146,7 @@ def _referral_details_view(user_id: int, page: int = 0):
 
 
 async def show_referrals(update, context):
-    text, markup = referral_view(update.effective_user.id)
+    text, markup = await asyncio.to_thread(referral_view, update.effective_user.id)
     query = update.callback_query
     if query:
         try:
@@ -157,7 +178,11 @@ async def handle_referral_admin_input(update, context, text: str) -> bool:
         minimum, maximum = bounds[setting]
         if not minimum <= value <= maximum:
             raise ValueError
-        db.db_set_referral_settings(**{setting: value}, actor_id=update.effective_user.id)
+        await asyncio.to_thread(
+            db.db_set_referral_settings,
+            **{setting: value},
+            actor_id=update.effective_user.id,
+        )
     except (KeyError, TypeError, ValueError):
         await update.message.reply_text(
             "القيمة غير صالحة أو خارج النطاق المسموح. أعد المحاولة أو اضغط إلغاء."
@@ -174,13 +199,15 @@ async def handle_referral_admin_input(update, context, text: str) -> bool:
 
 
 async def create_invite(update, context):
-    settings = db.db_get_referral_settings()
+    settings = await asyncio.to_thread(db.db_get_referral_settings)
     cid = settings.get("channel_id")
     if not settings.get("enabled") or not cid:
         await show_referrals(update, context)
         return
-    async with _invite_creation_lock:
-        existing = db.db_get_user_invite_link(update.effective_user.id, int(cid))
+    async with _invite_lock_for_user(update.effective_user.id):
+        existing = await asyncio.to_thread(
+            db.db_get_user_invite_link, update.effective_user.id, int(cid)
+        )
         if existing:
             await update.callback_query.answer("الرابط موجود لديك بالفعل.")
             await show_referrals(update, context)
@@ -193,7 +220,9 @@ async def create_invite(update, context):
             created_link = getattr(created, "invite_link", "")
             if not created_link:
                 raise RuntimeError("Telegram returned no invite link")
-            saved = db.db_create_user_invite_link(update.effective_user.id, int(cid), created_link)
+            saved = await asyncio.to_thread(
+                db.db_create_user_invite_link, update.effective_user.id, int(cid), created_link
+            )
             if not saved or str(saved["invite_link"]) != created_link:
                 try:
                     await context.bot.revoke_chat_invite_link(
@@ -288,7 +317,7 @@ async def handle_referral_callback(update, context) -> bool:
             page = int(data.rsplit(":", 1)[1])
         except ValueError:
             page = 0
-        text, markup = _referral_details_view(update.effective_user.id, page)
+        text, markup = await _referral_details_view(update.effective_user.id, page)
         await query.answer()
         try:
             await query.edit_message_text(text, reply_markup=markup, parse_mode="HTML")
@@ -360,37 +389,47 @@ async def handle_referral_callback(update, context) -> bool:
 
 
 async def referral_membership_check_job(context):
-    for row in db.db_list_due_referrals():
+    request_limit = asyncio.Semaphore(5)
+    due_rows = await asyncio.to_thread(db.db_list_due_referrals, limit=50)
+
+    async def verify_due(row):
         try:
-            member = await context.bot.get_chat_member(
-                chat_id=int(row["channel_id"]), user_id=int(row["referred_user_id"])
-            )
-            db.db_promote_due_referral(
+            async with request_limit:
+                member = await context.bot.get_chat_member(
+                    chat_id=int(row["channel_id"]), user_id=int(row["referred_user_id"])
+                )
+            await asyncio.to_thread(
+                db.db_promote_due_referral,
                 int(row["id"]),
                 getattr(member, "status", "") in {"member", "administrator", "creator"},
             )
         except Exception:
             logger.warning("Referral verification failed without changing state")
+
+    await asyncio.gather(*(verify_due(row) for row in due_rows))
     cursor_key = "referral_membership_cursor"
     after_id = int(context.application.bot_data.get(cursor_key, 0) or 0)
-    counted_rows = db.db_list_active_counted_referrals(500, after_id)
+    counted_rows = await asyncio.to_thread(db.db_list_active_counted_referrals, 50, after_id)
     if not counted_rows:
         after_id = 0
-        counted_rows = db.db_list_active_counted_referrals(500, 0)
-    for row in counted_rows:
+        counted_rows = await asyncio.to_thread(db.db_list_active_counted_referrals, 50, 0)
+
+    async def verify_counted(row):
         try:
-            member = await context.bot.get_chat_member(
-                chat_id=int(row["channel_id"]), user_id=int(row["referred_user_id"])
-            )
+            async with request_limit:
+                member = await context.bot.get_chat_member(
+                    chat_id=int(row["channel_id"]), user_id=int(row["referred_user_id"])
+                )
             is_member = getattr(member, "status", "") in {"member", "administrator", "creator"}
             is_member = is_member or bool(getattr(member, "is_member", False))
             if not is_member:
-                db.db_revoke_referral_if_member_left(int(row["id"]))
+                await asyncio.to_thread(db.db_revoke_referral_if_member_left, int(row["id"]))
         except Exception:
             logger.warning("Counted referral membership check failed without changing state")
-        finally:
-            after_id = int(row["id"])
-            context.application.bot_data[cursor_key] = after_id
+
+    await asyncio.gather(*(verify_counted(row) for row in counted_rows))
+    if counted_rows:
+        context.application.bot_data[cursor_key] = max(int(row["id"]) for row in counted_rows)
 
 
 async def referral_channel_notification_job(context):
