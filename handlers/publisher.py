@@ -7,6 +7,7 @@ import logging
 import re
 import sqlite3
 import asyncio
+import datetime
 from typing import Any
 
 from telegram import (
@@ -54,6 +55,7 @@ TEMPLATE_MENU, TEMPLATE_EDITOR, TEMPLATE_REACTIONS, TEMPLATE_WAIT_LINK = range(8
 EDIT_POST_WAIT_LINK, EDIT_POST_MENU, EDIT_POST_REACTIONS, EDIT_POST_WAIT_BUTTON = range(12, 16)
 WAIT_COPY_BUTTON = 16
 TEMPLATE_WAIT_COPY = 17
+WAIT_FANS_LINK = 18
 
 CANCEL = "pub:cancel"
 REACTIONS = {
@@ -129,6 +131,7 @@ def _channels_keyboard(channels: list[Any], select: bool = False) -> InlineKeybo
     if select:
         rows.append([InlineKeyboardButton("🧩 قوالب النشر لكل قناة", callback_data="pub:templates")])
         rows.append([InlineKeyboardButton("💖 سجل المعجبين", callback_data="pub:fans:0")])
+        rows.append([InlineKeyboardButton("🔎 معجبو منشور عبر الرابط", callback_data="pub:fans_post")])
         rows.append([InlineKeyboardButton("✏️ تعديل منشور", callback_data="pub:edit_post")])
     rows.append(
         [
@@ -396,6 +399,52 @@ def _fans_keyboard(offset: int, total: int, page_size: int = 10) -> InlineKeyboa
     return InlineKeyboardMarkup(rows)
 
 
+def _post_fans_keyboard(
+    chat_id: int, message_id: int, offset: int, total: int, page_size: int = 10
+) -> InlineKeyboardMarkup:
+    rows = []
+    if offset > 0:
+        rows.append(
+            [InlineKeyboardButton("⬅️ السابق", callback_data=f"pub:fanspost:{chat_id}:{message_id}:{max(0, offset-page_size)}")]
+        )
+    if offset + page_size < total:
+        rows.append(
+            [InlineKeyboardButton("التالي ➡️", callback_data=f"pub:fanspost:{chat_id}:{message_id}:{offset+page_size}")]
+        )
+    rows.append([InlineKeyboardButton("🔙 صفحة إنشاء منشور", callback_data="pub:create_post_page")])
+    return InlineKeyboardMarkup(rows)
+
+
+def _format_reaction_time(value: str) -> str:
+    try:
+        timestamp = datetime.datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+        if timestamp.tzinfo is None:
+            timestamp = timestamp.replace(tzinfo=datetime.timezone.utc)
+        timezone = datetime.timezone(datetime.timedelta(hours=3))
+        return timestamp.astimezone(timezone).strftime("%Y-%m-%d %H:%M")
+    except (TypeError, ValueError):
+        return "وقت غير معروف"
+
+
+def _render_post_fans(rows: list[Any], total: int, message_id: int) -> str:
+    if not rows:
+        return f"💖 معجبو المنشور {message_id}\n\nلا توجد تفاعلات مسجلة لهذا المنشور."
+    cards = []
+    for row in rows:
+        name = " ".join(part for part in (row["first_name"], row["last_name"]) if part).strip()
+        username = f"@{row['username']}" if row["username"] else "غير متوفر"
+        phone = f"\nرقم الهاتف: {row['phone']}" if row["phone"] else ""
+        title = row["channel_title"] or str(row["chat_id"])
+        emoji = REACTIONS.get(row["reaction"], row["reaction"])
+        cards.append(
+            f"المستخدم: {emoji} {name or 'اسم غير متوفر'} — 🕒 {_format_reaction_time(row['updated_at'])} (+03:00)\n"
+            f"اليوزرنيم: {username}\n"
+            f"معرّف تلغرام: <code>{row['user_id']}{phone}</code>\n"
+            f"القناة: {title}"
+        )
+    return f"💖 معجبو المنشور {message_id} — {total} تفاعل\n\n" + "\n\n".join(cards)
+
+
 def _parse_url_buttons(raw: str) -> list[list[dict[str, str]]]:
     if not raw.strip() or raw.strip().lower() in {"لا", "بدون", "حذف", "none", "remove"}:
         return []
@@ -655,7 +704,7 @@ async def callback_router(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
                 title = row["channel_title"] or str(row["chat_id"])
                 emoji = REACTIONS.get(row["reaction"], row["reaction"])
                 cards.append(
-                    f"{emoji} {name or 'اسم غير متوفر'}\n"
+                    f"{emoji} {name or 'اسم غير متوفر'} — 🕒 {_format_reaction_time(row['updated_at'])} (+03:00)\n"
                     f"اليوزرنيم: {username}\n"
                     f"معرّف Telegram: {row['user_id']}{phone}\n"
                     f"المنشور: {title} — {row['message_id']}"
@@ -666,6 +715,36 @@ async def callback_router(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
         await query.answer()
         await _safe_edit(query, text, _fans_keyboard(offset, total))
         return CHOOSE_CHANNEL
+    if data == "pub:fans_post":
+        await query.answer()
+        context.user_data["publisher_prompt_message_id"] = query.message.message_id
+        await _safe_edit(
+            query,
+            "أرسل رابط منشور القناة الذي تريد استخراج معجبيه، مثل:\nhttps://t.me/channel/123",
+            InlineKeyboardMarkup(
+                [[InlineKeyboardButton("🔙 رجوع", callback_data="pub:create_post_page")]]
+            ),
+        )
+        return WAIT_FANS_LINK
+    if data.startswith("pub:fanspost:"):
+        try:
+            _, _, raw_chat_id, raw_message_id, raw_offset = data.split(":", 4)
+            chat_id, message_id, offset = int(raw_chat_id), int(raw_message_id), max(0, int(raw_offset))
+            record = db_get_managed_post(chat_id, message_id)
+            if record is None:
+                raise ValueError("missing post")
+            rows, total = db_get_post_reaction_log(
+                limit=10, offset=offset, chat_id=chat_id, message_id=message_id
+            )
+            text = _render_post_fans(rows, total, message_id)
+            await query.answer()
+            await _safe_edit(
+                query, text, _post_fans_keyboard(chat_id, message_id, offset, total)
+            )
+            return CHOOSE_CHANNEL
+        except (TypeError, ValueError):
+            await query.answer("تعذر العثور على المنشور أو قراءة سجله.", show_alert=True)
+            return CHOOSE_CHANNEL
     if data == "pub:create_post_page":
         context.user_data.pop("publisher_template_draft", None)
         channels = _eligible_channels()
@@ -1105,6 +1184,38 @@ async def receive_template_copy(update: Update, context: ContextTypes.DEFAULT_TY
     return TEMPLATE_EDITOR
 
 
+async def receive_fans_post_link(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    message = update.effective_message
+    try:
+        chat_ref, message_id = _parse_post_link(message.text or "")
+        chat = await context.bot.get_chat(chat_ref)
+        if chat.type != ChatType.CHANNEL:
+            raise ValueError("الرابط ليس لمنشور قناة.")
+        record = db_get_managed_post(int(chat.id), message_id)
+        if record is None:
+            raise ValueError("هذا المنشور غير مسجل لدى البوت.")
+        rows, total = db_get_post_reaction_log(
+            limit=10, offset=0, chat_id=int(chat.id), message_id=message_id
+        )
+    except (TelegramError, TypeError, ValueError) as exc:
+        await _delete_input(message)
+        error = str(exc) if isinstance(exc, ValueError) else "تعذر الوصول إلى القناة أو المنشور."
+        if update.effective_chat:
+            await context.bot.send_message(
+                chat_id=update.effective_chat.id,
+                text=f"{error}\nأرسل رابط منشور صحيحًا أو اضغط رجوع.",
+            )
+        return WAIT_FANS_LINK
+    await _delete_input(message)
+    await _show_prompt_result(
+        update,
+        context,
+        _render_post_fans(rows, total, message_id),
+        _post_fans_keyboard(int(chat.id), message_id, 0, total),
+    )
+    return CHOOSE_CHANNEL
+
+
 async def receive_edit_post_link(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
     message = update.effective_message
     try:
@@ -1371,6 +1482,7 @@ def build_publisher_conversation() -> ConversationHandler:
             WAIT_MEDIA: [MessageHandler(owner_filter & (filters.PHOTO | filters.VIDEO), receive_media), callback],
             WAIT_BUTTON: [MessageHandler(owner_filter & filters.TEXT & ~filters.COMMAND, receive_button), callback],
             WAIT_COPY_BUTTON: [MessageHandler(owner_filter & filters.TEXT & ~filters.COMMAND, receive_copy_button), callback],
+            WAIT_FANS_LINK: [MessageHandler(owner_filter & filters.TEXT & ~filters.COMMAND, receive_fans_post_link), callback],
             REACTION_MENU: [callback],
             TEMPLATE_MENU: [callback],
             TEMPLATE_EDITOR: [callback],
