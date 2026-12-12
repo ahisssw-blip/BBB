@@ -2,6 +2,7 @@
 
 import hashlib
 import logging
+import sqlite3
 import time
 import datetime
 from html import escape
@@ -42,6 +43,7 @@ from database import (
     db_get_approved_gift_offer,
     db_record_gift_phone,
     db_get_monitoring_enabled,
+    db_clear_support_input_mode,
 )
 from handlers.admin import (
     handle_admin_callback,
@@ -99,12 +101,53 @@ from utils.anti_spam import is_spamming, spam_warned, SPAM_MUTE_SECONDS
 logger = logging.getLogger(__name__)
 
 
+def clear_waiting_inputs(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Cancel message-entry modes when the user interacts with another bot control."""
+    user = getattr(update, "effective_user", None)
+    if user is None:
+        return
+
+    user_data = context.user_data
+    user_data["waiting_code"] = False
+    for key in (
+        "gift_waiting_code",
+        "gift_waiting_phone",
+        "gift_offer_url",
+        "temporary_payment_token",
+        "pay_method",
+        "sub_type",
+        "offer_waiting_payment_id",
+        "payment_rejection",
+        "payment_partial_acceptance",
+        "subscription_revoke_reason",
+        "support_action",
+    ):
+        user_data.pop(key, None)
+
+    callback = getattr(update, "callback_query", None)
+    callback_data = getattr(callback, "data", "") or ""
+    if not (
+        user.id in ADMIN_IDS and callback_data.startswith(("bcast:", "adm_gift:"))
+    ):
+        user_data.pop("admin_action", None)
+        user_data.pop("replying_to_user", None)
+    # This button is an explicit alternative to typing the optional description.
+    if callback_data != "offer_admin:skip_details":
+        user_data.pop("offer_admin_flow", None)
+
+    role = "admin" if user.id in ADMIN_IDS else "user"
+    try:
+        db_clear_support_input_mode(role, user.id)
+    except sqlite3.OperationalError as exc:
+        if "no such table: support_conversation_views" not in str(exc).lower():
+            raise
+        logger.debug("Support input mode table is not initialized yet")
+
+
 async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user = update.effective_user
-    from database import db_clear_support_input_mode
-
+    clear_waiting_inputs(update, context)
     db_clear_support_input_mode("user", user.id)
-    context.user_data["waiting_code"] = False
     context.user_data.pop("offer_waiting_payment_id", None)
     context.user_data.pop("temporary_payment_token", None)
     context.user_data.pop("pay_method", None)
@@ -173,10 +216,8 @@ async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 async def cmd_help(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user = update.effective_user
-    from database import db_clear_support_input_mode
-
+    clear_waiting_inputs(update, context)
     db_clear_support_input_mode("user", user.id)
-    context.user_data["waiting_code"] = False
     context.user_data.pop("temporary_payment_token", None)
     context.user_data.pop("pay_method", None)
     context.user_data.pop("sub_type", None)
@@ -769,6 +810,7 @@ async def _safe_query_answer(query, *args, **kwargs):
 async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = update.callback_query
     data = query.data or ""
+    clear_waiting_inputs(update, context)
     if data.startswith("ref:") and await handle_referral_callback(update, context):
         return
     user = update.effective_user
