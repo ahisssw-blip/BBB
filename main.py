@@ -7,6 +7,7 @@
 ╚══════════════════════════════════════════════════════════╝
 """
 
+import asyncio
 import logging
 import os
 import re
@@ -21,6 +22,7 @@ from telegram.constants import ParseMode
 from telegram.error import BadRequest, NetworkError, RetryAfter, TelegramError, TimedOut
 from telegram.ext import (
     Application,
+    BaseUpdateProcessor,
     CommandHandler,
     CallbackQueryHandler,
     MessageHandler,
@@ -76,6 +78,47 @@ from handlers.referrals import (
     referral_membership_check_job,
 )
 from background_jobs import run_background_jobs
+
+
+class UserScopedUpdateProcessor(BaseUpdateProcessor):
+    """Process different users concurrently while serializing each user's updates."""
+
+    def __init__(self, max_concurrent_updates: int = 16) -> None:
+        super().__init__(max_concurrent_updates)
+        self._locks: dict[object, tuple[asyncio.Lock, int]] = {}
+        self._locks_guard = asyncio.Lock()
+
+    @staticmethod
+    def _key(update) -> object:
+        user = getattr(update, "effective_user", None)
+        if user is not None:
+            return ("user", int(user.id))
+        chat = getattr(update, "effective_chat", None)
+        if chat is not None:
+            return ("chat", int(chat.id))
+        return ("update", getattr(update, "update_id", id(update)))
+
+    async def do_process_update(self, update, coroutine) -> None:
+        key = self._key(update)
+        async with self._locks_guard:
+            lock, users = self._locks.get(key, (asyncio.Lock(), 0))
+            self._locks[key] = (lock, users + 1)
+        try:
+            async with lock:
+                await coroutine
+        finally:
+            async with self._locks_guard:
+                lock, users = self._locks[key]
+                if users == 1:
+                    del self._locks[key]
+                else:
+                    self._locks[key] = (lock, users - 1)
+
+    async def initialize(self) -> None:
+        return None
+
+    async def shutdown(self) -> None:
+        return None
 
 __all__ = [
     "ADMIN_IDS",
@@ -492,6 +535,7 @@ def main():
         .get_updates_read_timeout(50)
         .get_updates_write_timeout(8)
         .get_updates_pool_timeout(3)
+        .concurrent_updates(UserScopedUpdateProcessor(max_concurrent_updates=16))
         .post_init(post_init)
         .build()
     )
