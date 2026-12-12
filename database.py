@@ -9,6 +9,7 @@ import threading
 from functools import wraps
 from pathlib import Path
 from typing import Any
+from urllib.parse import parse_qs, urlparse
 
 from config import DB_PATH
 
@@ -95,6 +96,57 @@ def _migrate_legacy_support_tickets(conn: sqlite3.Connection) -> None:
     )
 
 
+def _gift_offer_id(conn: sqlite3.Connection, offer_url: str) -> int | None:
+    """Resolve a validated Telegram offer deep-link to its stable offer id."""
+    token = parse_qs(urlparse(str(offer_url or "")).query).get("start", [""])[0]
+    if not token.startswith("offer_") or not token[6:]:
+        return None
+    token_hash = hashlib.sha256(token[6:].encode("utf-8")).hexdigest()
+    row = conn.execute(
+        "SELECT id FROM offers WHERE token_hash=? UNION ALL "
+        "SELECT offer_id AS id FROM offer_links WHERE token_hash=? LIMIT 1",
+        (token_hash, token_hash),
+    ).fetchone()
+    return int(row[0]) if row else None
+
+
+def _migrate_gift_offer_requests(conn: sqlite3.Connection) -> None:
+    """Make offer-code requests count only after full/temporary payment approval."""
+    code_rows = conn.execute(
+        "SELECT code,offer_url FROM gift_subscription_codes WHERE TRIM(offer_url)<>''"
+    ).fetchall()
+    for code_row in code_rows:
+        code = str(code_row["code"])
+        offer_id = _gift_offer_id(conn, str(code_row["offer_url"]))
+        requests = conn.execute(
+            "SELECT id,user_id,status FROM gift_subscription_requests WHERE code=?",
+            (code,),
+        ).fetchall()
+        for request in requests:
+            completed = False
+            if offer_id is not None:
+                completed = bool(
+                    conn.execute(
+                        """SELECT 1 FROM offer_claims c JOIN offer_payments p
+                             ON p.claim_id=c.id AND p.offer_id=c.offer_id
+                           WHERE c.offer_id=? AND c.user_id=? AND c.status='approved'
+                             AND p.status='approved' AND p.acceptance_type IN ('full','temporary')
+                           LIMIT 1""",
+                        (offer_id, int(request["user_id"])),
+                    ).fetchone()
+                )
+            conn.execute(
+                "UPDATE gift_subscription_requests SET offer_id=?,status=? WHERE id=?",
+                (offer_id, "approved" if completed else "pending", int(request["id"])),
+            )
+        conn.execute(
+            """UPDATE gift_subscription_codes SET used_count=(
+                   SELECT COUNT(*) FROM gift_subscription_requests
+                   WHERE code=? AND status='approved') WHERE code=?""",
+            (code, code),
+        )
+
+
 def init_db() -> None:
     """Create a fresh schema or migrate the existing schema in place."""
     with db_lock:
@@ -170,6 +222,7 @@ def init_db() -> None:
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 code TEXT NOT NULL,
                 user_id INTEGER NOT NULL,
+                offer_id INTEGER,
                 status TEXT NOT NULL DEFAULT 'pending',
                 phone TEXT NOT NULL DEFAULT '',
                 created_at TEXT NOT NULL,
@@ -779,6 +832,7 @@ def init_db() -> None:
             _ensure_column(conn, "offer_payments", column, declaration)
         _ensure_column(conn, "messages_log", "msg_type", "TEXT DEFAULT 'text'")
         _ensure_column(conn, "gift_subscription_codes", "offer_url", "TEXT NOT NULL DEFAULT ''")
+        _ensure_column(conn, "gift_subscription_requests", "offer_id", "INTEGER")
         _ensure_column(conn, "offers", "expiration_mode", "TEXT NOT NULL DEFAULT 'global'")
         _ensure_column(conn, "offers", "description", "TEXT NOT NULL DEFAULT ''")
         _ensure_column(conn, "offer_links", "token_value", "TEXT NOT NULL DEFAULT ''")
@@ -969,6 +1023,7 @@ def init_db() -> None:
                 "(SELECT referral_id FROM referral_admin_hidden_requests)"
             )
             conn.execute("DROP TABLE referral_admin_hidden_requests")
+        _migrate_gift_offer_requests(conn)
         conn.commit()
 
 
@@ -4817,7 +4872,9 @@ def db_decide_offer_payment(
         try:
             conn.execute("BEGIN IMMEDIATE")
             payment = conn.execute(
-                "SELECT user_id,claim_id FROM offer_payments WHERE id=? AND status='pending'",
+                """SELECT p.user_id,p.claim_id,c.offer_id FROM offer_payments p
+                   JOIN offer_claims c ON c.id=p.claim_id
+                   WHERE p.id=? AND p.status='pending'""",
                 (int(payment_id),),
             ).fetchone()
             if not payment:
@@ -4899,6 +4956,29 @@ def db_decide_offer_payment(
                         "UPDATE offer_claims SET status='approved' WHERE id=?",
                         (int(payment["claim_id"]),),
                     )
+                    gift_request = conn.execute(
+                        """SELECT r.id,r.code,g.max_uses FROM gift_subscription_requests r
+                           JOIN gift_subscription_codes g ON g.code=r.code
+                           WHERE r.user_id=? AND r.offer_id=? AND r.status='pending'
+                           ORDER BY r.id DESC LIMIT 1""",
+                        (int(payment["user_id"]), int(payment["offer_id"])),
+                    ).fetchone()
+                    if gift_request:
+                        completed_count = int(
+                            conn.execute(
+                                "SELECT COUNT(*) FROM gift_subscription_requests WHERE code=? AND status='approved'",
+                                (gift_request["code"],),
+                            ).fetchone()[0]
+                        )
+                        if completed_count < int(gift_request["max_uses"]):
+                            conn.execute(
+                                "UPDATE gift_subscription_requests SET status='approved',decided_at=?,decided_by=? WHERE id=? AND status='pending'",
+                                (now, actor_id, int(gift_request["id"])),
+                            )
+                            conn.execute(
+                                "UPDATE gift_subscription_codes SET used_count=? WHERE code=?",
+                                (completed_count + 1, gift_request["code"]),
+                            )
                     conn.execute(
                         "UPDATE users SET sub_status='active',sub_type='VIP' WHERE user_id=?",
                         (int(payment["user_id"]),),
@@ -6301,7 +6381,7 @@ def db_create_gift_code(
 def db_redeem_gift_code(
     code: str, user_id: int, actor_id: int | None = None
 ) -> tuple[str, dict[str, Any] | None]:
-    """Reserve one seat atomically and create an immediately approved request."""
+    """Redeem an ordinary gift immediately; reserve offer gifts until completion."""
     code = " ".join(str(code or "").upper().split())
     now = datetime.datetime.now(datetime.timezone.utc).isoformat()
     with db_lock:
@@ -6312,6 +6392,13 @@ def db_redeem_gift_code(
                 "SELECT * FROM gift_subscription_requests WHERE code=? AND user_id=?", (code, int(user_id))
             ).fetchone()
             if existing:
+                if str(existing["status"]) == "pending":
+                    gift = conn.execute(
+                        "SELECT * FROM gift_subscription_codes WHERE code=? AND status='active'",
+                        (code,),
+                    ).fetchone()
+                    conn.commit()
+                    return ("accepted", dict(gift)) if gift else ("already_used", dict(existing))
                 conn.rollback()
                 return "already_used", dict(existing)
             gift = conn.execute(
@@ -6323,15 +6410,34 @@ def db_redeem_gift_code(
             if int(gift["used_count"]) >= int(gift["max_uses"]):
                 conn.rollback()
                 return "full", dict(gift)
+            offer_id = _gift_offer_id(conn, str(gift["offer_url"])) if gift["offer_url"] else None
+            if gift["offer_url"] and offer_id is None:
+                conn.rollback()
+                logger.warning("Gift code %s has an unresolvable offer URL", code)
+                return "invalid", None
+            is_offer = bool(gift["offer_url"])
             conn.execute(
                 """INSERT INTO gift_subscription_requests
-                   (code,user_id,status,created_at,decided_at,decided_by)
-                   VALUES (?,?,'approved',?,?,?)""",
-                (code, int(user_id), now, now, int(actor_id or user_id)),
+                   (code,user_id,offer_id,status,created_at,decided_at,decided_by)
+                   VALUES (?,?,?,?,?,?,?)""",
+                (
+                    code,
+                    int(user_id),
+                    offer_id,
+                    "pending" if is_offer else "approved",
+                    now,
+                    None if is_offer else now,
+                    None if is_offer else int(actor_id or user_id),
+                ),
             )
-            conn.execute("UPDATE gift_subscription_codes SET used_count=used_count+1 WHERE code=?", (code,))
+            if not is_offer:
+                conn.execute("UPDATE gift_subscription_codes SET used_count=used_count+1 WHERE code=?", (code,))
             conn.commit()
-            return "accepted", {**dict(gift), "used_count": int(gift["used_count"]) + 1}
+            return "accepted", {
+                **dict(gift),
+                "offer_id": offer_id,
+                "used_count": int(gift["used_count"]) + (0 if is_offer else 1),
+            }
         except Exception:
             conn.rollback()
             raise
@@ -6516,7 +6622,7 @@ def db_save_user_phone(user_id: int, phone: str) -> None:
 def db_has_approved_gift_request(user_id: int) -> bool:
     with db_lock:
         return bool(get_db().execute(
-            "SELECT 1 FROM gift_subscription_requests WHERE user_id=? AND status='approved' AND phone='' LIMIT 1",
+            "SELECT 1 FROM gift_subscription_requests WHERE user_id=? AND status IN ('approved','pending') AND phone='' LIMIT 1",
             (int(user_id),),
         ).fetchone())
 
@@ -6528,7 +6634,7 @@ def db_get_approved_gift_offer(user_id: int) -> str | None:
             """SELECT c.offer_url
                FROM gift_subscription_requests r
                JOIN gift_subscription_codes c ON c.code=r.code
-               WHERE r.user_id=? AND r.status='approved' AND r.phone='' AND c.offer_url<>''
+               WHERE r.user_id=? AND r.status IN ('approved','pending') AND r.phone='' AND c.offer_url<>''
                ORDER BY r.id DESC LIMIT 1""",
             (int(user_id),),
         ).fetchone()
@@ -6539,7 +6645,7 @@ def db_record_gift_phone(user_id: int, phone: str) -> None:
     with db_lock:
         conn = get_db()
         conn.execute(
-            "UPDATE gift_subscription_requests SET phone=? WHERE user_id=? AND status='approved' AND phone=''",
+            "UPDATE gift_subscription_requests SET phone=? WHERE user_id=? AND status IN ('approved','pending') AND phone=''",
             (str(phone)[:64], int(user_id)),
         )
         conn.commit()
