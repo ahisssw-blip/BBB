@@ -3305,13 +3305,26 @@ def db_get_post_reaction_counts(chat_id: int, message_id: int) -> dict[str, int]
         return {str(row[0]): int(row[1]) for row in rows}
 
 
-def db_get_post_reaction_log(limit: int = 10, offset: int = 0) -> tuple[list[sqlite3.Row], int]:
+def db_get_post_reaction_log(
+    limit: int = 10,
+    offset: int = 0,
+    chat_id: int | None = None,
+    message_id: int | None = None,
+) -> tuple[list[sqlite3.Row], int]:
     """Return a page of recent post reactions with available Telegram profile data."""
     limit = max(1, min(int(limit), 100))
     offset = max(0, int(offset))
+    where = (
+        " WHERE r.chat_id=? AND r.message_id=?"
+        if chat_id is not None and message_id is not None
+        else ""
+    )
+    params = (int(chat_id), int(message_id)) if where else ()
     with db_lock:
         conn = get_db()
-        total = int(conn.execute("SELECT COUNT(*) FROM post_reactions").fetchone()[0])
+        total = int(
+            conn.execute("SELECT COUNT(*) FROM post_reactions AS r" + where, params).fetchone()[0]
+        )
         rows = conn.execute(
             """SELECT r.chat_id, r.message_id, r.user_id, r.reaction, r.updated_at,
                       COALESCE(u.first_name, '') AS first_name,
@@ -3321,10 +3334,10 @@ def db_get_post_reaction_log(limit: int = 10, offset: int = 0) -> tuple[list[sql
                       COALESCE(c.title, '') AS channel_title
                FROM post_reactions AS r
                LEFT JOIN users AS u ON u.user_id = r.user_id
-               LEFT JOIN publisher_channels AS c ON c.chat_id = r.chat_id
+               LEFT JOIN publisher_channels AS c ON c.chat_id = r.chat_id""" + where + """
                ORDER BY r.updated_at DESC, r.chat_id, r.message_id
                LIMIT ? OFFSET ?""",
-            (limit, offset),
+            (*params, limit, offset),
         ).fetchall()
         return rows, total
 
