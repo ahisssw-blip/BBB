@@ -2751,6 +2751,115 @@ class SubscriptionFeatureTests(unittest.TestCase):
             )
         self.assertEqual(remaining, 0)
 
+    def _gift_offer_fixture(self, code="OFFERGIFT"):
+        raw_token = hashlib.sha256(os.urandom(24)).hexdigest()
+        token_hash = hashlib.sha256(raw_token.encode()).hexdigest()
+        offer_id, _ = database.db_create_offer(
+            token_hash,
+            "عرض كود الهدية",
+            5,
+            datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(hours=1),
+            {"usdt": {"price": "5", "wallet_trc20": "T-wallet"}},
+            777,
+            link_token=raw_token,
+        )
+        url = f"https://t.me/TestBot?start=offer_{raw_token}"
+        database.db_create_gift_code(code, 0, 2, 777, offer_url=url)
+        return offer_id, token_hash, raw_token, code
+
+    def test_offer_gift_code_counts_only_after_full_payment_approval(self):
+        user_id = 8185
+        database.db_upsert_user(FakeUser(user_id, "Offer Gift", "offer_gift"))
+        offer_id, token_hash, _raw_token, code = self._gift_offer_fixture()
+
+        status, details = database.db_redeem_gift_code(code, user_id, actor_id=user_id)
+        self.assertEqual(status, "accepted")
+        self.assertEqual(details["offer_id"], offer_id)
+        self.assertEqual(database.get_db().execute(
+            "SELECT status FROM gift_subscription_requests WHERE code=? AND user_id=?",
+            (code, user_id),
+        ).fetchone()["status"], "pending")
+        self.assertEqual(database.get_db().execute(
+            "SELECT used_count FROM gift_subscription_codes WHERE code=?", (code,)
+        ).fetchone()[0], 0)
+        self.assertEqual(database.db_list_gift_code_history()[0]["request_count"], 0)
+
+        _, claim, claim_status = database.db_claim_offer(token_hash, user_id)
+        self.assertEqual(claim_status, "claimed")
+        self.assertEqual(database.db_redeem_gift_code(code, user_id)[0], "accepted")
+        self.assertEqual(database.db_list_gift_code_history()[0]["request_count"], 0)
+        self.assertEqual(database.get_db().execute(
+            "SELECT used_count FROM gift_subscription_codes WHERE code=?", (code,)
+        ).fetchone()[0], 0)
+        payment_id, _ = database.db_create_offer_payment(offer_id, claim["id"], user_id, "usdt", "5")
+        self.assertTrue(database.db_submit_offer_payment_txid(payment_id, user_id, "offer-gift-paid")[0])
+        self.assertTrue(database.db_decide_offer_payment(payment_id, True))
+
+        request = database.get_db().execute(
+            "SELECT status FROM gift_subscription_requests WHERE code=? AND user_id=?",
+            (code, user_id),
+        ).fetchone()
+        self.assertEqual(request["status"], "approved")
+        self.assertEqual(database.get_db().execute(
+            "SELECT used_count FROM gift_subscription_codes WHERE code=?", (code,)
+        ).fetchone()[0], 1)
+        self.assertEqual(database.db_list_gift_code_history()[0]["request_count"], 1)
+
+    def test_partial_offer_payment_does_not_complete_gift_code_redemption(self):
+        user_id = 8186
+        database.db_upsert_user(FakeUser(user_id, "Partial Gift", "partial_gift"))
+        offer_id, token_hash, _raw_token, code = self._gift_offer_fixture("PARTIALGIFT")
+        self.assertEqual(database.db_redeem_gift_code(code, user_id)[0], "accepted")
+        _, claim, _ = database.db_claim_offer(token_hash, user_id)
+        payment_id, _ = database.db_create_offer_payment(offer_id, claim["id"], user_id, "usdt", "5")
+        self.assertTrue(database.db_submit_offer_payment_txid(payment_id, user_id, "partial-gift-paid")[0])
+        self.assertTrue(database.db_decide_offer_payment(
+            payment_id, True, acceptance_type="partial", paid_amount="2", remaining_amount="3"
+        ))
+        request = database.get_db().execute(
+            "SELECT status FROM gift_subscription_requests WHERE code=? AND user_id=?",
+            (code, user_id),
+        ).fetchone()
+        self.assertEqual(request["status"], "pending")
+        self.assertEqual(database.get_db().execute(
+            "SELECT used_count FROM gift_subscription_codes WHERE code=?", (code,)
+        ).fetchone()[0], 0)
+
+    def test_gift_offer_migration_releases_uncompleted_legacy_redemptions(self):
+        code = "LEGACYGIFT"
+        users = (8187, 8188)
+        for user_id in users:
+            database.db_upsert_user(FakeUser(user_id, "Legacy", f"legacy_{user_id}"))
+        offer_id, token_hash, _raw_token, code = self._gift_offer_fixture(code)
+        claims = [database.db_claim_offer(token_hash, user_id)[1] for user_id in users]
+        for user_id in users:
+            self.assertEqual(database.db_redeem_gift_code(code, user_id)[0], "accepted")
+        payment_id, _ = database.db_create_offer_payment(offer_id, claims[0]["id"], users[0], "usdt", "5")
+        self.assertTrue(database.db_submit_offer_payment_txid(payment_id, users[0], "legacy-gift-paid")[0])
+        self.assertTrue(database.db_decide_offer_payment(payment_id, True))
+        with database.db_lock:
+            conn = database.get_db()
+            conn.execute(
+                "UPDATE gift_subscription_requests SET status='approved',offer_id=NULL WHERE code=?",
+                (code,),
+            )
+            conn.execute("UPDATE gift_subscription_codes SET used_count=2 WHERE code=?", (code,))
+            conn.commit()
+
+        database.init_db()
+
+        rows = database.get_db().execute(
+            "SELECT user_id,status,offer_id FROM gift_subscription_requests WHERE code=? ORDER BY user_id",
+            (code,),
+        ).fetchall()
+        self.assertEqual([(row["user_id"], row["status"]) for row in rows], [
+            (users[0], "approved"), (users[1], "pending")
+        ])
+        self.assertTrue(all(row["offer_id"] == offer_id for row in rows))
+        self.assertEqual(database.get_db().execute(
+            "SELECT used_count FROM gift_subscription_codes WHERE code=?", (code,)
+        ).fetchone()[0], 1)
+
     def test_gift_code_history_lists_codes_and_details_show_subscriber_phone(self):
         from handlers.admin import handle_admin_callback
 
@@ -2771,7 +2880,8 @@ class SubscriptionFeatureTests(unittest.TestCase):
             effective_user=FakeUser(777), callback_query=history_query
         )
         context = SimpleNamespace(user_data={})
-        asyncio.run(handle_admin_callback(update, context))
+        with patch("handlers.admin.ADMIN_IDS", [777]):
+            asyncio.run(handle_admin_callback(update, context))
         list_text, list_kwargs = history_query.edits[0]
         list_markup = list_kwargs["reply_markup"]
         buttons = [button for row in list_markup.inline_keyboard for button in row]
@@ -2781,7 +2891,8 @@ class SubscriptionFeatureTests(unittest.TestCase):
 
         detail_query = FakeQuery(code_button.callback_data)
         update.callback_query = detail_query
-        asyncio.run(handle_admin_callback(update, context))
+        with patch("handlers.admin.ADMIN_IDS", [777]):
+            asyncio.run(handle_admin_callback(update, context))
         detail_text = detail_query.edits[0][0]
         self.assertIn("HELLO2026", detail_text)
         self.assertIn("Gift Subscriber", detail_text)
