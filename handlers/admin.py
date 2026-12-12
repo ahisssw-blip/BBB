@@ -1395,16 +1395,19 @@ def gift_code_detail_view(code_index: int, user_page: int = 0) -> tuple[str, Inl
         f"المشتركون: <b>{total_users}</b>",
         "",
     ]
+    subscriber_cards = []
     for request in item["requests"]:
         name = " ".join(
             value for value in (request.get("first_name"), request.get("last_name")) if value
         ) or "بدون اسم"
         username = f" (@{escape(str(request['username']))})" if request.get("username") else ""
         phone = escape(str(request.get("phone") or "غير مسجل"))
-        lines.append(
+        subscriber_cards.append(
             f"• {escape(name)}{username} — <code>{int(request['user_id'])}</code>\n"
             f"  الهاتف: <code>{phone}</code>"
         )
+    if subscriber_cards:
+        lines.append("\n\n".join(subscriber_cards))
     if not total_users:
         lines.append("لم يشترك أحد عبر هذا الكود بعد.")
     elif not item["requests"]:
