@@ -44,7 +44,7 @@ MAX_TEMP_DELETE_ATTEMPTS = 5
 
 def phone_confirmation_keyboard() -> ReplyKeyboardMarkup:
     return ReplyKeyboardMarkup(
-        [[KeyboardButton("📱 مشاركة رقم الهاتف", request_contact=True)]],
+        [[KeyboardButton("✅ تــأكــيــد ✅", request_contact=True)]],
         resize_keyboard=True,
         one_time_keyboard=False,
         is_persistent=True,
@@ -55,16 +55,16 @@ async def send_phone_confirmation(bot, user_id: int) -> None:
     await bot.send_message(
         chat_id=int(user_id),
         text=(
-            "📌 إذا لم يظهر زر مشاركة الرقم ضمن لوحة الكتابة، اضغط الزر الظاهر في هذه الرسالة "
+            "📌 إذا لم يظهر زر تـأكـيـد اسفل لوحة الكتابة، اضغط الزر الظاهر في هذه الرسالة "
             "لإظهاره مجددًا."
         ),
         reply_markup=InlineKeyboardMarkup(
-            [[InlineKeyboardButton("📱 إظهار زر مشاركة الرقم", callback_data="phone_share:show")]]
+            [[InlineKeyboardButton("إظهار زر تـأكـيـد✅.", callback_data="phone_share:show")]]
         ),
     )
     await bot.send_message(
         chat_id=int(user_id),
-        text="لاستكمال الاشتراك، اضغط «مشاركة رقم الهاتف» وأرسل جهة الاتصال الخاصة بك.",
+        text="لاستكمال الاشتراك، اضغط «تـأكـيـد ✅».",
         reply_markup=phone_confirmation_keyboard(),
     )
 
