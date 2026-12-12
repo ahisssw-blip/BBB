@@ -1,5 +1,8 @@
 """Admin command and callback handlers."""
 
+import asyncio
+import datetime
+from io import BytesIO
 import logging
 import secrets
 import hashlib
@@ -7,6 +10,7 @@ import json
 from decimal import Decimal, InvalidOperation
 from urllib.parse import parse_qs, urlparse
 from telegram import (
+    InputFile,
     MessageEntity,
     Update,
     InlineKeyboardButton,
@@ -72,6 +76,7 @@ from database import (
     db_count_gift_codes,
     db_get_monitoring_enabled,
     db_set_monitoring_enabled,
+    db_get_users_with_phone,
 )
 from handlers.payment import (
     GATEWAY_NAMES,
@@ -84,6 +89,7 @@ from handlers.payment import (
 )
 from handlers.support import handle_support_admin_callback
 from handlers.offers import offer_admin_button, offer_admin_callback, remember_offer_admin_prompt
+from utils.user_export import build_users_pdf, build_users_txt
 
 logger = logging.getLogger(__name__)
 
@@ -805,6 +811,7 @@ def _admin_section_view(section: str, user_id: int):
                     f"👁 وضع المراقبة: {'مفعّل' if db_get_monitoring_enabled() else 'معطّل'}",
                     "adm_monitoring:toggle",
                 ),
+                ("📥 تحميل المستخدمين", "adm_users_export"),
                 ("💾 نسخة احتياطية فورية", "adm_backup"),
             ],
         ),
@@ -817,6 +824,21 @@ def _admin_section_view(section: str, user_id: int):
         rows.append([InlineKeyboardButton("إدارة القنوات والصلاحيات", callback_data="pub:menu")])
     rows.append([InlineKeyboardButton("🔙 رجوع", callback_data="adm_back")])
     return f"{title}\n\n{description}", InlineKeyboardMarkup(rows)
+
+
+def _users_export_options_view() -> tuple[str, InlineKeyboardMarkup]:
+    return (
+        "📥 <b>تحميل المستخدمين</b>\n\n"
+        "سيتم تضمين كل مستخدم لديه رقم هاتف محفوظ، سواء كان مشتركًا أم لا.\n"
+        "اختر صيغة الملف:",
+        InlineKeyboardMarkup(
+            [
+                [InlineKeyboardButton("📄 تحميل PDF منسق", callback_data="adm_users_export:pdf")],
+                [InlineKeyboardButton("📝 تحميل TXT", callback_data="adm_users_export:txt")],
+                [InlineKeyboardButton("🔙 رجوع", callback_data="adm_section:tools")],
+            ]
+        ),
+    )
 
 
 def _activity_time(value: str) -> str:
@@ -1982,6 +2004,51 @@ async def handle_admin_callback(update: Update, context: ContextTypes.DEFAULT_TY
         logger.warning("Rejected admin callback from user_id=%s", update.effective_user.id)
         return
     message = query.message
+    if data == "adm_users_export":
+        text, keyboard = _users_export_options_view()
+        await query.edit_message_text(text, reply_markup=keyboard, parse_mode=ParseMode.HTML)
+        return
+    if data in {"adm_users_export:pdf", "adm_users_export:txt"}:
+        chat = update.effective_chat
+        if not chat or getattr(chat, "type", "") != "private":
+            await query.answer(
+                "حمايةً لأرقام الهواتف، افتح أدوات الإدارة في المحادثة الخاصة مع البوت.",
+                show_alert=True,
+            )
+            return
+        export_format = data.rsplit(":", 1)[1]
+        await query.answer("⏳ جارٍ تجهيز الملف…")
+        try:
+            users = await asyncio.to_thread(db_get_users_with_phone)
+            if not users:
+                await query.edit_message_text(
+                    "لا يوجد مستخدمون لديهم أرقام هواتف محفوظة.",
+                    reply_markup=InlineKeyboardMarkup(
+                        [[InlineKeyboardButton("🔙 رجوع", callback_data="adm_section:tools")]]
+                    ),
+                )
+                return
+            generated_at = datetime.datetime.now(datetime.timezone.utc)
+            file_data = await asyncio.to_thread(
+                build_users_pdf if export_format == "pdf" else build_users_txt,
+                users,
+                generated_at,
+            )
+            extension = export_format
+            filename = f"users_with_phones_{generated_at:%Y%m%d_%H%M%S}.{extension}"
+            await query.edit_message_text("✅ تم تجهيز الملف، أرسله لك البوت في هذه المحادثة.")
+            await context.bot.send_document(
+                chat_id=int(chat.id),
+                document=InputFile(BytesIO(file_data), filename=filename),
+                caption=f"قائمة مرقّمة تضم {len(users)} مستخدمًا لديهم أرقام محفوظة.",
+            )
+        except Exception:
+            logger.exception("Failed to generate/send private user phone export")
+            await context.bot.send_message(
+                chat_id=int(chat.id),
+                text="تعذر تجهيز الملف أو إرساله. تحقق من إعدادات PDF أو مساحة التخزين وحاول مجددًا.",
+            )
+        return
     if data == "adm_activity:search":
         context.user_data["admin_action"] = "user_activity_search"
         await query.answer()
