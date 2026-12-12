@@ -3305,6 +3305,30 @@ def db_get_post_reaction_counts(chat_id: int, message_id: int) -> dict[str, int]
         return {str(row[0]): int(row[1]) for row in rows}
 
 
+def db_get_post_reaction_log(limit: int = 10, offset: int = 0) -> tuple[list[sqlite3.Row], int]:
+    """Return a page of recent post reactions with available Telegram profile data."""
+    limit = max(1, min(int(limit), 100))
+    offset = max(0, int(offset))
+    with db_lock:
+        conn = get_db()
+        total = int(conn.execute("SELECT COUNT(*) FROM post_reactions").fetchone()[0])
+        rows = conn.execute(
+            """SELECT r.chat_id, r.message_id, r.user_id, r.reaction, r.updated_at,
+                      COALESCE(u.first_name, '') AS first_name,
+                      COALESCE(u.last_name, '') AS last_name,
+                      COALESCE(u.username, '') AS username,
+                      COALESCE(u.phone, '') AS phone,
+                      COALESCE(c.title, '') AS channel_title
+               FROM post_reactions AS r
+               LEFT JOIN users AS u ON u.user_id = r.user_id
+               LEFT JOIN publisher_channels AS c ON c.chat_id = r.chat_id
+               ORDER BY r.updated_at DESC, r.chat_id, r.message_id
+               LIMIT ? OFFSET ?""",
+            (limit, offset),
+        ).fetchall()
+        return rows, total
+
+
 def db_save_channel_ban_report(
     report_id: str,
     admin_id: int,
