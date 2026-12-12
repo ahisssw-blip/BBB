@@ -94,6 +94,9 @@ __all__ = [
 ]
 
 _TOKEN_PATTERN = re.compile(r"\bbot\d+:[A-Za-z0-9_-]{20,}\b")
+_URL_PATTERN = re.compile(r"\b(?:https?://|tg://)\S+", re.IGNORECASE)
+_EMAIL_PATTERN = re.compile(r"\b[^\s@]+@[^\s@]+\.[^\s@]+\b")
+_LONG_NUMBER_PATTERN = re.compile(r"(?<!\d)\+?\d[\d\s().-]{4,}\d(?!\d)")
 
 
 def _safe_sqlite_message(error: sqlite3.Error) -> str:
@@ -101,6 +104,18 @@ def _safe_sqlite_message(error: sqlite3.Error) -> str:
     message = " ".join(str(error).split())
     message = _TOKEN_PATTERN.sub("[TELEGRAM_TOKEN_REDACTED]", message)
     return message[:300] or "(بدون تفاصيل نصية)"
+
+
+def _safe_type_error_detail(error: BaseException) -> str:
+    """Expose useful TypeError diagnostics while masking common secrets and identifiers."""
+    if not isinstance(error, TypeError):
+        return ""
+    detail = " ".join(str(error).split())
+    detail = _TOKEN_PATTERN.sub("[TOKEN_REDACTED]", detail)
+    detail = _URL_PATTERN.sub("[URL_REDACTED]", detail)
+    detail = _EMAIL_PATTERN.sub("[EMAIL_REDACTED]", detail)
+    detail = _LONG_NUMBER_PATTERN.sub("[NUMBER_REDACTED]", detail)
+    return detail[:300] or "(بلا رسالة تفصيلية)"
 
 
 class SecretRedactingFormatter(logging.Formatter):
@@ -259,13 +274,12 @@ async def global_error_handler(update, context):
         return
     error_type = type(error).__name__ if error is not None else "unknown"
 
-    app_frames = []
-    if error is not None and error.__traceback__:
-        app_frames = [
-            frame
-            for frame in traceback.extract_tb(error.__traceback__)
-            if "/handlers/" in frame.filename or frame.filename.endswith("/main.py")
-        ]
+    all_frames = traceback.extract_tb(error.__traceback__) if error and error.__traceback__ else []
+    app_frames = [
+        frame
+        for frame in all_frames
+        if "/handlers/" in frame.filename or frame.filename.endswith("/main.py")
+    ]
 
     if app_frames:
         frame = app_frames[-1]
@@ -274,6 +288,14 @@ async def global_error_handler(update, context):
         stack = " ← ".join(
             f"{item.filename.rsplit('/', 1)[-1]}:{item.lineno} ({item.name})"
             for item in app_frames[-5:]
+        )
+    elif all_frames:
+        frame = all_frames[-1]
+        filename = frame.filename.rsplit("/", 1)[-1]
+        location = f"{filename}:{frame.lineno} داخل {frame.name} (إطار خارج ملفات البوت)"
+        stack = " ← ".join(
+            f"{item.filename.rsplit('/', 1)[-1]}:{item.lineno} ({item.name})"
+            for item in all_frames[-5:]
         )
     else:
         location = "غير محدد؛ لا يوجد إطار من كود المشروع في traceback"
@@ -299,6 +321,10 @@ async def global_error_handler(update, context):
             sqlite_message,
         )
 
+    type_error_detail = _safe_type_error_detail(error) if error is not None else ""
+    if type_error_detail:
+        logger.error("TypeError diagnostic (redacted): %s", type_error_detail)
+
     logger.error(
         "Unhandled Telegram update failure (%s) at %s | path=%s",
         error_type,
@@ -319,6 +345,10 @@ async def global_error_handler(update, context):
         f"النوع: {error_type}\n"
         f"آخر موضع في المشروع: {location}\n"
         f"مسار الاستدعاء: {stack}\n"
+    )
+    if type_error_detail:
+        report += f"تفاصيل TypeError المنقحة: {type_error_detail}\n"
+    report += (
         f"{sqlite_context}"
         f"تلميح: {_error_hint(error)}\n\n"
         "تم تنقيح المدخلات الحساسة؛ يظهر نص SQLite التفصيلي المنقح في bot.log."
