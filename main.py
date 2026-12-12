@@ -47,6 +47,7 @@ from handlers.user import (
     handle_callback,
     handle_contact,
     handle_text,
+    clear_waiting_inputs,
     cancel_pending_admin_action,
 )
 from locales import TEXT
@@ -465,6 +466,12 @@ def main():
         .build()
     )
     app.add_error_handler(global_error_handler)
+
+    # Any button press or slash command cancels an outstanding message-entry prompt.
+    # Run in an earlier group so specialized callback handlers (including publisher
+    # and reaction buttons) receive the update only after the pending mode is cleared.
+    app.add_handler(CallbackQueryHandler(clear_waiting_inputs), group=-1)
+    app.add_handler(MessageHandler(filters.COMMAND, clear_waiting_inputs), group=-1)
 
     # Register the publisher conversation before generic messages/callbacks so its steps are consumed first.
     app.add_handler(build_publisher_conversation())
