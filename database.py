@@ -162,6 +162,7 @@ def init_db() -> None:
                 max_uses INTEGER NOT NULL,
                 used_count INTEGER NOT NULL DEFAULT 0,
                 status TEXT NOT NULL DEFAULT 'active',
+                offer_url TEXT NOT NULL DEFAULT '',
                 created_by INTEGER NOT NULL,
                 created_at TEXT NOT NULL
             );
@@ -777,6 +778,7 @@ def init_db() -> None:
         ):
             _ensure_column(conn, "offer_payments", column, declaration)
         _ensure_column(conn, "messages_log", "msg_type", "TEXT DEFAULT 'text'")
+        _ensure_column(conn, "gift_subscription_codes", "offer_url", "TEXT NOT NULL DEFAULT ''")
         _ensure_column(conn, "offers", "expiration_mode", "TEXT NOT NULL DEFAULT 'global'")
         _ensure_column(conn, "offers", "description", "TEXT NOT NULL DEFAULT ''")
         _ensure_column(conn, "offer_links", "token_value", "TEXT NOT NULL DEFAULT ''")
@@ -6256,11 +6258,22 @@ def db_count_free_subscription_requests(status: str = "pending") -> int:
 
 
 # Gift subscription codes -------------------------------------------------
-def db_create_gift_code(code: str, duration_days: int, max_uses: int, actor_id: int) -> dict[str, Any]:
+def db_create_gift_code(
+    code: str,
+    duration_days: int,
+    max_uses: int,
+    actor_id: int,
+    offer_url: str = "",
+) -> dict[str, Any]:
     code = " ".join(str(code or "").upper().split())
+    offer_url = str(offer_url or "").strip()
     if not 2 <= len(code) <= 80 or "\n" in code or "\r" in code:
         raise ValueError("Invalid gift code")
-    if not 1 <= int(duration_days) <= 3650 or not 1 <= int(max_uses) <= 100000:
+    if offer_url:
+        valid_duration = int(duration_days) == 0
+    else:
+        valid_duration = 1 <= int(duration_days) <= 3650
+    if not valid_duration or not 1 <= int(max_uses) <= 100000:
         raise ValueError("Invalid gift code limits")
     now = datetime.datetime.now(datetime.timezone.utc).isoformat()
     with db_lock:
@@ -6268,14 +6281,21 @@ def db_create_gift_code(code: str, duration_days: int, max_uses: int, actor_id: 
         try:
             conn.execute("BEGIN IMMEDIATE")
             conn.execute(
-                "INSERT INTO gift_subscription_codes(code,duration_days,max_uses,created_by,created_at) VALUES (?,?,?,?,?)",
-                (code, int(duration_days), int(max_uses), int(actor_id), now),
+                """INSERT INTO gift_subscription_codes
+                   (code,duration_days,max_uses,offer_url,created_by,created_at)
+                   VALUES (?,?,?,?,?,?)""",
+                (code, int(duration_days), int(max_uses), offer_url, int(actor_id), now),
             )
             conn.commit()
         except Exception:
             conn.rollback()
             raise
-    return {"code": code, "duration_days": int(duration_days), "max_uses": int(max_uses)}
+    return {
+        "code": code,
+        "duration_days": int(duration_days),
+        "max_uses": int(max_uses),
+        "offer_url": offer_url,
+    }
 
 
 def db_redeem_gift_code(
@@ -6547,6 +6567,20 @@ def db_has_approved_gift_request(user_id: int) -> bool:
             "SELECT 1 FROM gift_subscription_requests WHERE user_id=? AND status='approved' AND phone='' LIMIT 1",
             (int(user_id),),
         ).fetchone())
+
+
+def db_get_approved_gift_offer(user_id: int) -> str | None:
+    """Return an offer URL awaiting phone verification for this user, if any."""
+    with db_lock:
+        row = get_db().execute(
+            """SELECT c.offer_url
+               FROM gift_subscription_requests r
+               JOIN gift_subscription_codes c ON c.code=r.code
+               WHERE r.user_id=? AND r.status='approved' AND r.phone='' AND c.offer_url<>''
+               ORDER BY r.id DESC LIMIT 1""",
+            (int(user_id),),
+        ).fetchone()
+        return str(row[0]) if row and row[0] else None
 
 
 def db_record_gift_phone(user_id: int, phone: str) -> None:
