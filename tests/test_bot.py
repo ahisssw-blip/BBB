@@ -2417,6 +2417,36 @@ class SettingsValidationTests(unittest.TestCase):
         self.assertIn("RuntimeError", alert)
         self.assertNotIn("secret-token-must-not-leak", alert)
 
+    def test_global_error_handler_shows_redacted_typeerror_and_fallback_frames(self):
+        def trigger_type_error():
+            raise TypeError(
+                "unsupported operand type(s) for +: 'int' and 'str' "
+                "https://example.test/private?key=abc user@example.test 123456789"
+            )
+
+        try:
+            trigger_type_error()
+        except TypeError as error:
+            bot = FakeBot()
+            context = SimpleNamespace(error=error, bot=bot)
+
+        old_admin_ids = main.ADMIN_IDS[:]
+        main.ADMIN_IDS[:] = [777]
+        try:
+            asyncio.run(main.global_error_handler(SimpleNamespace(), context))
+        finally:
+            main.ADMIN_IDS[:] = old_admin_ids
+
+        alert = bot.sent[0][1]["text"]
+        self.assertIn("unsupported operand type(s)", alert)
+        self.assertIn("test_bot.py:", alert)
+        self.assertIn("[URL_REDACTED]", alert)
+        self.assertIn("[EMAIL_REDACTED]", alert)
+        self.assertIn("[NUMBER_REDACTED]", alert)
+        self.assertNotIn("example.test", alert)
+        self.assertNotIn("user@example.test", alert)
+        self.assertNotIn("123456789", alert)
+
     def test_global_error_handler_reports_safe_sqlite_diagnostic(self):
         try:
             sqlite3.connect(":memory:").execute("SELECT * FROM private_user_data")
