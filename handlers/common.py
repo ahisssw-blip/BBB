@@ -54,7 +54,17 @@ def phone_confirmation_keyboard() -> ReplyKeyboardMarkup:
 async def send_phone_confirmation(bot, user_id: int) -> None:
     await bot.send_message(
         chat_id=int(user_id),
-        text="لاستكمال الاشتراك، اضغط زر «مشاركة رقم الهاتف» الظاهر أسفل المحادثة وأرسل رقمك.",
+        text=(
+            "📌 إذا لم يظهر زر مشاركة الرقم ضمن لوحة الكتابة، اضغط الزر الظاهر في هذه الرسالة "
+            "لإظهاره مجددًا."
+        ),
+        reply_markup=InlineKeyboardMarkup(
+            [[InlineKeyboardButton("📱 إظهار زر مشاركة الرقم", callback_data="phone_share:show")]]
+        ),
+    )
+    await bot.send_message(
+        chat_id=int(user_id),
+        text="لاستكمال الاشتراك، اضغط «مشاركة رقم الهاتف» وأرسل جهة الاتصال الخاصة بك.",
         reply_markup=phone_confirmation_keyboard(),
     )
 
