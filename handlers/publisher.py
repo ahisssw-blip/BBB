@@ -108,6 +108,19 @@ def _post_publish_keyboard() -> InlineKeyboardMarkup:
     )
 
 
+def _create_post_page_keyboard() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(
+        [
+            [InlineKeyboardButton("📡 اختيار قناة", callback_data="pub:show_channels")],
+            [InlineKeyboardButton("🧩 قوالب النشر لكل قناة", callback_data="pub:templates")],
+            [InlineKeyboardButton("💖 سجل المعجبين", callback_data="pub:fans:0")],
+            [InlineKeyboardButton("🔎 معجبو منشور عبر الرابط", callback_data="pub:fans_post")],
+            [InlineKeyboardButton("✏️ تعديل منشور", callback_data="pub:edit_post")],
+            [InlineKeyboardButton("🔙 لوحة التحكم", callback_data="pub:admin_back")],
+        ]
+    )
+
+
 def _eligible_channels() -> list[Any]:
     return [
         channel
@@ -128,16 +141,11 @@ def _channels_keyboard(channels: list[Any], select: bool = False) -> InlineKeybo
             label = f"{'تعطيل' if channel['enabled'] else 'تفعيل'} · {status} · {title[:30]}"
             data = f"pub:toggle:{channel['chat_id']}"
         rows.append([InlineKeyboardButton(label, callback_data=data)])
-    if select:
-        rows.append([InlineKeyboardButton("🧩 قوالب النشر لكل قناة", callback_data="pub:templates")])
-        rows.append([InlineKeyboardButton("💖 سجل المعجبين", callback_data="pub:fans:0")])
-        rows.append([InlineKeyboardButton("🔎 معجبو منشور عبر الرابط", callback_data="pub:fans_post")])
-        rows.append([InlineKeyboardButton("✏️ تعديل منشور", callback_data="pub:edit_post")])
     rows.append(
         [
             InlineKeyboardButton(
-                "🔙 لوحة التحكم" if select else "🔙 رجوع",
-                callback_data="pub:admin_back" if select else "pub:back",
+                "🔙 صفحة إنشاء منشور" if select else "🔙 رجوع",
+                callback_data="pub:create_post_page" if select else "pub:back",
             )
         ]
     )
@@ -558,7 +566,11 @@ async def start_new_post(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
             _menu_keyboard(),
         )
         return MENU
-    await _safe_edit(update.callback_query, "منشور جديد — اختر القناة مباشرة:", _channels_keyboard(channels, True))
+    await _safe_edit(
+        update.callback_query,
+        "إنشاء منشور جديد — اختر الإجراء المطلوب:",
+        _create_post_page_keyboard(),
+    )
     return CHOOSE_CHANNEL
 
 
@@ -675,6 +687,18 @@ async def callback_router(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
         await query.answer()
         await _safe_edit(query, "منشور جديد — اختر القناة المستهدفة:", _channels_keyboard(channels, True))
         return CHOOSE_CHANNEL
+    if data == "pub:show_channels":
+        channels = _eligible_channels()
+        await query.answer()
+        if not channels:
+            await _safe_edit(
+                query,
+                "لا توجد قناة نشر مفعّلة. أضف قناة أولًا من إدارة قنوات النشر.",
+                _menu_keyboard(),
+            )
+            return MENU
+        await _safe_edit(query, "اختر قناة النشر:", _channels_keyboard(channels, True))
+        return CHOOSE_CHANNEL
     if data == "pub:new":
         return await start_new_post(update, context)
     if data == "pub:add_channel":
@@ -758,8 +782,8 @@ async def callback_router(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
             return MENU
         await _safe_edit(
             query,
-            "منشور جديد — اختر القناة المستهدفة:",
-            _channels_keyboard(channels, True),
+            "إنشاء منشور جديد — اختر الإجراء المطلوب:",
+            _create_post_page_keyboard(),
         )
         return CHOOSE_CHANNEL
     if data == "pub:template_editor":
