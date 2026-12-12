@@ -2902,6 +2902,54 @@ class SubscriptionFeatureTests(unittest.TestCase):
         self.assertIn("</code>\n\n•", detail_text)
         self.assertIn("+963900000002", detail_text)
 
+    def test_offer_gift_code_has_separate_completed_and_phone_verified_logs(self):
+        from handlers.admin import gift_code_detail_view, handle_admin_callback
+
+        completed_user = FakeUser(8191, "Completed User", "completed_user")
+        verified_user = FakeUser(8192, "Verified Only", "verified_only")
+        _offer_id, _token_hash, _raw_token, code = self._gift_offer_fixture("TWOLOGS")
+        for user, phone in (
+            (completed_user, "+963900000091"),
+            (verified_user, "+963900000092"),
+        ):
+            database.db_upsert_user(user)
+            self.assertEqual(database.db_redeem_gift_code(code, user.id)[0], "accepted")
+            database.db_record_gift_phone(user.id, phone)
+        database.get_db().execute(
+            "UPDATE gift_subscription_requests SET status='approved' WHERE code=? AND user_id=?",
+            (code, completed_user.id),
+        )
+        database.get_db().commit()
+
+        history = database.db_list_gift_code_history()[0]
+        self.assertEqual(history["completed_count"], 1)
+        self.assertEqual(history["verified_count"], 1)
+
+        completed_text, completed_markup = gift_code_detail_view(0, 0, "completed")
+        verified_text, verified_markup = gift_code_detail_view(0, 0, "verified")
+        self.assertIn("Completed User", completed_text)
+        self.assertIn("+963900000091", completed_text)
+        self.assertIn("Verified Only", verified_text)
+        self.assertIn("+963900000092", verified_text)
+        self.assertNotIn("Verified Only", completed_text)
+        self.assertNotIn("Completed User", verified_text)
+        self.assertIn("تحققوا من الرقم ولم يكملوا العرض", verified_text)
+        callbacks = {
+            button.callback_data
+            for markup in (completed_markup, verified_markup)
+            for row in markup.inline_keyboard
+            for button in row
+        }
+        self.assertIn("adm_gift:detail:0:completed:0", callbacks)
+        self.assertIn("adm_gift:detail:0:verified:0", callbacks)
+
+        query = FakeQuery("adm_gift:detail:0:verified:0")
+        update = SimpleNamespace(effective_user=FakeUser(777), callback_query=query)
+        with patch("handlers.admin.ADMIN_IDS", [777]):
+            asyncio.run(handle_admin_callback(update, SimpleNamespace(user_data={})))
+        self.assertIn("Verified Only", query.edits[0][0])
+        self.assertIn("+963900000092", query.edits[0][0])
+
     def test_gift_code_menu_and_operations_have_no_request_review_actions(self):
         from handlers.admin import _operations_view, gift_codes_menu_view
 
