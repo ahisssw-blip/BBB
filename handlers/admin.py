@@ -1372,14 +1372,19 @@ def gift_codes_history_view(page: int = 0) -> tuple[str, InlineKeyboardMarkup]:
     return text, InlineKeyboardMarkup(rows)
 
 
-def gift_code_detail_view(code_index: int, user_page: int = 0) -> tuple[str, InlineKeyboardMarkup]:
+def gift_code_detail_view(
+    code_index: int, user_page: int = 0, request_group: str = "completed"
+) -> tuple[str, InlineKeyboardMarkup]:
     code_index = max(0, int(code_index))
     user_page = max(0, int(user_page))
+    if request_group not in {"completed", "verified"}:
+        request_group = "completed"
     items = db_list_gift_code_history(
         code_limit=1,
         users_per_code=GIFT_CODE_USERS_PAGE_SIZE,
         offset=code_index,
         user_offset=user_page * GIFT_CODE_USERS_PAGE_SIZE,
+        request_group=request_group,
     )
     if not items:
         return "لم يعد هذا الكود موجودًا.", InlineKeyboardMarkup(
@@ -1388,11 +1393,23 @@ def gift_code_detail_view(code_index: int, user_page: int = 0) -> tuple[str, Inl
     item = items[0]
     code = item["code"]
     total_users = item["request_count"]
+    is_offer_code = bool(str(code.get("offer_url") or "").strip())
+    group_label = (
+        "المشتركون الذين أكملوا العرض"
+        if request_group == "completed"
+        else "تحققوا من الرقم ولم يكملوا العرض"
+    )
     lines = [
         f"🎟 <b>الكود: {escape(str(code['code']))}</b>",
         f"المدة: {int(code['duration_days'])} يوم | الاستخدام: {int(code['used_count'])}/{int(code['max_uses'])}",
         f"الحالة: {escape(str(code['status']))}",
-        f"المشتركون: <b>{total_users}</b>",
+        (
+            f"✅ أكملوا العرض: <b>{item['completed_count']}</b>\n"
+            f"📱 تحققوا من الرقم فقط: <b>{item['verified_count']}</b>\n"
+            f"<b>{escape(group_label)} — الصفحة {user_page + 1}</b>"
+            if is_offer_code
+            else f"المستخدمون المعتمدون: <b>{total_users}</b> — الصفحة {user_page + 1}"
+        ),
         "",
     ]
     subscriber_cards = []
@@ -1409,19 +1426,34 @@ def gift_code_detail_view(code_index: int, user_page: int = 0) -> tuple[str, Inl
     if subscriber_cards:
         lines.append("\n\n".join(subscriber_cards))
     if not total_users:
-        lines.append("لم يشترك أحد عبر هذا الكود بعد.")
-    elif not item["requests"]:
-        lines.append("لا يوجد مشترك في هذه الصفحة.")
+        lines.append(
+            "لا يوجد مستخدمون في هذا السجل بعد."
+            if request_group == "verified"
+            else "لم يشترك أحد عبر هذا الكود بعد."
+        )
     rows = []
+    if is_offer_code:
+        rows.append([
+            InlineKeyboardButton(
+                f"✅ المكتملون ({item['completed_count']})",
+                callback_data=f"adm_gift:detail:{code_index}:completed:0",
+            ),
+            InlineKeyboardButton(
+                f"📱 تحققوا فقط ({item['verified_count']})",
+                callback_data=f"adm_gift:detail:{code_index}:verified:0",
+            ),
+        ])
     user_pages = max(1, (total_users + GIFT_CODE_USERS_PAGE_SIZE - 1) // GIFT_CODE_USERS_PAGE_SIZE)
     navigation = []
     if user_page > 0:
         navigation.append(InlineKeyboardButton(
-            "⬅️ السابق", callback_data=f"adm_gift:detail:{code_index}:{user_page - 1}"
+            "⬅️ السابق",
+            callback_data=f"adm_gift:detail:{code_index}:{request_group}:{user_page - 1}",
         ))
     if user_page + 1 < user_pages:
         navigation.append(InlineKeyboardButton(
-            "التالي ➡️", callback_data=f"adm_gift:detail:{code_index}:{user_page + 1}"
+            "التالي ➡️",
+            callback_data=f"adm_gift:detail:{code_index}:{request_group}:{user_page + 1}",
         ))
     if navigation:
         rows.append(navigation)
@@ -2254,6 +2286,18 @@ async def handle_admin_callback(update: Update, context: ContextTypes.DEFAULT_TY
             return
         if action == "detail" and len(parts) == 4 and parts[2].isdigit() and parts[3].isdigit():
             text, keyboard = gift_code_detail_view(int(parts[2]), int(parts[3]))
+            await _safe_edit_gift_view(query, text, keyboard)
+            return
+        if (
+            action == "detail"
+            and len(parts) == 5
+            and parts[2].isdigit()
+            and parts[3] in {"completed", "verified"}
+            and parts[4].isdigit()
+        ):
+            text, keyboard = gift_code_detail_view(
+                int(parts[2]), int(parts[4]), parts[3]
+            )
             await _safe_edit_gift_view(query, text, keyboard)
             return
         if action == "create":
