@@ -885,6 +885,12 @@ def init_db() -> None:
         ):
             _ensure_column(conn, "broadcast_log", column, declaration)
         conn.execute("CREATE INDEX IF NOT EXISTS idx_payments_status ON payments(status)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_payments_code_nocase ON payments(pay_code COLLATE NOCASE)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_payments_method_nocase ON payments(pay_method COLLATE NOCASE)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_payments_subtype_nocase ON payments(sub_type COLLATE NOCASE)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_users_username_nocase ON users(username COLLATE NOCASE)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_users_first_name_nocase ON users(first_name COLLATE NOCASE)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_users_last_name_nocase ON users(last_name COLLATE NOCASE)")
         conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_subscriptions_status ON subscriptions(status, expires_at)"
         )
@@ -994,6 +1000,14 @@ def init_db() -> None:
         conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_support_conversations_updated "
             "ON support_conversations(updated_at DESC, id DESC)"
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_support_conversations_username_nocase "
+            "ON support_conversations(username COLLATE NOCASE)"
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_support_conversations_first_name_nocase "
+            "ON support_conversations(first_name COLLATE NOCASE)"
         )
         conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_support_messages_conversation "
@@ -2959,7 +2973,7 @@ def db_get_payments(
     if status not in allowed_statuses:
         raise ValueError("Unsupported payment status filter")
     search = query.strip()[:100]
-    search_pattern = f"%{search}%"
+    search_pattern = f"{search}%"
     with db_lock:
         return (
             get_db()
@@ -2997,7 +3011,7 @@ def db_count_payments(status: str = "pending", query: str = "") -> int:
     if status not in allowed_statuses:
         raise ValueError("Unsupported payment status filter")
     search = query.strip()[:100]
-    search_pattern = f"%{search}%"
+    search_pattern = f"{search}%"
     with db_lock:
         row = (
             get_db()
@@ -3675,9 +3689,48 @@ def db_get_support_conversation_messages(conversation_id: int) -> list[sqlite3.R
         )
 
 
+def db_get_support_conversation_message_page(
+    conversation_id: int, page: int = -1, chunk_chars: int = 500
+) -> tuple[sqlite3.Row | None, int, int, int]:
+    """Fetch one bounded transcript chunk: message, page index, chunk index, page count."""
+    chunk_chars = max(100, int(chunk_chars))
+    with db_lock:
+        conn = get_db()
+        count_row = conn.execute(
+            """SELECT COALESCE(SUM(MAX(1,(length(message)+?-1)/?)),0)
+               FROM support_conversation_messages WHERE conversation_id=?""",
+            (chunk_chars, chunk_chars, conversation_id),
+        ).fetchone()
+        page_count = max(1, int(count_row[0] or 0))
+        if page < 0:
+            page = page_count - 1
+        page = max(0, min(int(page), page_count - 1))
+        row = conn.execute(
+            """WITH chunks AS (
+                   SELECT id, MAX(1,(length(message)+?-1)/?) AS chunk_count
+                   FROM support_conversation_messages WHERE conversation_id=?
+               ), ranges AS (
+                   SELECT id, chunk_count,
+                          SUM(chunk_count) OVER (ORDER BY id) AS page_end,
+                          COALESCE(SUM(chunk_count) OVER (
+                              ORDER BY id ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING
+                          ),0) AS page_start
+                   FROM chunks
+               )
+               SELECT id, page_start FROM ranges WHERE page_end>? ORDER BY id LIMIT 1""",
+            (chunk_chars, chunk_chars, conversation_id, page),
+        ).fetchone()
+        if row is None:
+            return None, page, 0, page_count
+        message = conn.execute(
+            "SELECT * FROM support_conversation_messages WHERE id=?", (int(row["id"]),)
+        ).fetchone()
+        return message, page, page - int(row["page_start"]), page_count
+
+
 def db_count_support_conversations(query: str = "") -> int:
     search = query.strip()[:100]
-    pattern = f"%{search}%"
+    pattern = f"{search}%"
     with db_lock:
         row = (
             get_db()
@@ -3698,7 +3751,7 @@ def db_list_support_conversations(
     offset: int = 0,
 ) -> list[sqlite3.Row]:
     search = query.strip()[:100]
-    pattern = f"%{search}%"
+    pattern = f"{search}%"
     with db_lock:
         return (
             get_db()
