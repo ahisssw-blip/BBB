@@ -101,7 +101,7 @@ from utils.anti_spam import is_spamming, spam_warned, SPAM_MUTE_SECONDS
 logger = logging.getLogger(__name__)
 
 
-def clear_waiting_inputs(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+async def clear_waiting_inputs(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Cancel message-entry modes when the user interacts with another bot control."""
     user = getattr(update, "effective_user", None)
     if user is None:
@@ -146,7 +146,7 @@ def clear_waiting_inputs(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
 
 async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user = update.effective_user
-    clear_waiting_inputs(update, context)
+    await clear_waiting_inputs(update, context)
     db_clear_support_input_mode("user", user.id)
     context.user_data.pop("offer_waiting_payment_id", None)
     context.user_data.pop("temporary_payment_token", None)
@@ -216,7 +216,7 @@ async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 async def cmd_help(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user = update.effective_user
-    clear_waiting_inputs(update, context)
+    await clear_waiting_inputs(update, context)
     db_clear_support_input_mode("user", user.id)
     context.user_data.pop("temporary_payment_token", None)
     context.user_data.pop("pay_method", None)
@@ -810,7 +810,7 @@ async def _safe_query_answer(query, *args, **kwargs):
 async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = update.callback_query
     data = query.data or ""
-    clear_waiting_inputs(update, context)
+    await clear_waiting_inputs(update, context)
     if data.startswith("ref:") and await handle_referral_callback(update, context):
         return
     user = update.effective_user
