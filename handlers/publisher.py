@@ -454,9 +454,10 @@ def _render_post_fans(rows: list[Any], total: int, message_id: int) -> str:
         title = escape(row["channel_title"] or str(row["chat_id"]))
         emoji = REACTIONS.get(row["reaction"], row["reaction"])
         cards.append(
-            f"{emoji} {name or 'اسم غير متوفر'} — 🕒 {_format_reaction_time(row['updated_at'])} (+03:00)\n"
+            f"المستخدم: {emoji} {name or 'اسم غير متوفر'}\n"
+            f"🕒الوقت: {_format_reaction_time(row['updated_at'])}\n"
             f"اليوزرنيم: {username}\n"
-            f"معرّف Telegram: <code>{row['user_id']}</code>{phone}\n"
+            f"معرّف تلغرام: {row['user_id']}{phone}\n"
             f"القناة: {title}"
         )
     return f"💖 معجبو المنشور {message_id} — {total} تفاعل\n\n" + "\n\n".join(cards)
