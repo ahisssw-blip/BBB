@@ -110,6 +110,11 @@ async def clear_waiting_inputs(update: Update, context: ContextTypes.DEFAULT_TYP
         return
 
     user_data = context.user_data
+    update_id = getattr(update, "update_id", None)
+    if update_id is not None and user_data.get("_input_cleanup_update_id") == update_id:
+        return
+    if update_id is not None:
+        user_data["_input_cleanup_update_id"] = update_id
     user_data["waiting_code"] = False
     for key in (
         "gift_waiting_code",
@@ -218,7 +223,6 @@ async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
 async def cmd_help(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user = update.effective_user
     await clear_waiting_inputs(update, context)
-    await asyncio.to_thread(db_clear_support_input_mode, "user", user.id)
     context.user_data.pop("temporary_payment_token", None)
     context.user_data.pop("pay_method", None)
     context.user_data.pop("sub_type", None)
@@ -811,9 +815,6 @@ async def _safe_query_answer(query, *args, **kwargs):
 async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = update.callback_query
     data = query.data or ""
-    await clear_waiting_inputs(update, context)
-    if data.startswith("ref:") and await handle_referral_callback(update, context):
-        return
     user = update.effective_user
     chat = getattr(update, "effective_chat", None)
     private_only = data.startswith(
@@ -836,6 +837,31 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         except BadRequest:
             logger.info("Could not acknowledge callback without an effective user")
         return
+    admin_answers_callback = user.id in ADMIN_IDS and (
+        data == "adm_stats"
+        or data.startswith("adm_pay_")
+        or data.startswith("bcast:")
+        or data.startswith("adm_pay_ok:")
+        or data.startswith("adm_pay_no:")
+        or data.startswith("adm_pay_accept_")
+    )
+    should_answer_early = (
+        not admin_answers_callback
+        and not data.startswith(("offer:", "ref:", "botban:"))
+        and (data not in ("adm_backup", "adm_pending") or user.id not in ADMIN_IDS)
+    )
+    if should_answer_early:
+        try:
+            await _safe_query_answer(query)
+        except BadRequest as exc:
+            error_text = str(exc).lower()
+            if "query is too old" in error_text or "query id is invalid" in error_text:
+                logger.info("Ignoring expired callback query from user_id=%s", user.id)
+                return
+            raise
+    await clear_waiting_inputs(update, context)
+    if data.startswith("ref:") and await handle_referral_callback(update, context):
+        return
     if user.id in ADMIN_IDS and not data.startswith(("bcast:", "adm_gift:")):
         context.user_data.pop("admin_action", None)
         context.user_data.pop("payment_rejection", None)
@@ -852,23 +878,17 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not (user.id in ADMIN_IDS and data.startswith(("bcast:", "adm_gift:"))):
         context.user_data.pop("admin_action", None)
     if await asyncio.to_thread(is_user_banned, user.id):
-        await _safe_query_answer(query, "عذراً .. حاول في وقت آخر.", show_alert=True)
+        if should_answer_early:
+            try:
+                await context.bot.send_message(
+                    chat_id=user.id, text="عذراً .. حاول في وقت آخر."
+                )
+            except TelegramError:
+                logger.info("Could not notify banned user_id=%s", user.id)
+        else:
+            await _safe_query_answer(query, "عذراً .. حاول في وقت آخر.", show_alert=True)
         return
-    admin_answers_callback = user.id in ADMIN_IDS and (
-        data == "adm_stats"
-        or data.startswith("adm_pay_")
-        or data.startswith("bcast:")
-        or data.startswith("adm_pay_ok:")
-        or data.startswith("adm_pay_no:")
-        or data.startswith("adm_pay_accept_")
-    )
-
-    if (
-        not admin_answers_callback
-        and not data.startswith("offer:")
-        and (data not in ("adm_backup", "adm_pending") or user.id not in ADMIN_IDS)
-        and not data.startswith("botban:")
-    ):
+    if not should_answer_early:
         try:
             await _safe_query_answer(
                 query,
@@ -896,9 +916,6 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
 
     if data in ("main_menu", "back_to_start"):
-        from database import db_clear_support_input_mode
-
-        await asyncio.to_thread(db_clear_support_input_mode, "user", user.id)
         context.user_data["waiting_code"] = False
         for key in (
             "temporary_payment_token",
