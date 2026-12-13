@@ -1905,7 +1905,9 @@ async def cmd_admin(update: Update, context: ContextTypes.DEFAULT_TYPE):
     from database import db_clear_support_input_mode
 
     if update.effective_user:
-        db_clear_support_input_mode("admin", update.effective_user.id)
+        await asyncio.to_thread(
+            db_clear_support_input_mode, "admin", update.effective_user.id
+        )
     context.user_data["waiting_code"] = False
     context.user_data.pop("temporary_payment_token", None)
     context.user_data.pop("pay_method", None)
