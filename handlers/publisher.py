@@ -443,6 +443,28 @@ def _format_reaction_time(value: str) -> str:
         return "وقت غير معروف"
 
 
+def _format_copyable_phone(value: str) -> str:
+    """Render Syrian phone numbers as separately copyable international/local forms."""
+    raw = str(value or "").strip()
+    digits = "".join(char for char in raw if char.isdigit())
+    if digits.startswith("00963"):
+        digits = digits[2:]
+    if digits.startswith("+963"):
+        digits = digits[1:]
+    if digits.startswith("963"):
+        national = digits[3:]
+        international = "+963" + national
+        local = "0" + national
+    elif digits.startswith("0"):
+        national = digits[1:]
+        international = "+963" + national
+        local = "0" + national
+    else:
+        international = "+963" + digits
+        local = "0" + digits
+    return f"<code>{escape(international)}</code> | <code>{escape(local)}</code>"
+
+
 def _render_post_fans(rows: list[Any], total: int, message_id: int) -> str:
     if not rows:
         return f"💖 معجبو المنشور {message_id}\n\nلا توجد تفاعلات مسجلة لهذا المنشور."
@@ -450,14 +472,13 @@ def _render_post_fans(rows: list[Any], total: int, message_id: int) -> str:
     for row in rows:
         name = escape(" ".join(part for part in (row["first_name"], row["last_name"]) if part).strip())
         username = f"@{escape(row['username'])}" if row["username"] else "غير متوفر"
-        phone = f"\nرقم الهاتف: <code>{escape(row['phone'])}</code>" if row["phone"] else ""
+        phone = f"\nرقم الهاتف: {_format_copyable_phone(row['phone'])}" if row["phone"] else ""
         title = escape(row["channel_title"] or str(row["chat_id"]))
         emoji = REACTIONS.get(row["reaction"], row["reaction"])
         cards.append(
             f"المستخدم: {emoji} {name or 'اسم غير متوفر'}\n"
             f"🕒الوقت: {_format_reaction_time(row['updated_at'])}\n"
-            f"اليوزرنيم: {username}\n"
-            f"معرّف تلغرام: {row['user_id']}{phone}\n"
+            f"معرّف تلغرام: <code>{row['user_id']}</code>{phone}\n"
             f"القناة: {title}"
         )
     return f"💖 معجبو المنشور {message_id} — {total} تفاعل\n\n" + "\n\n".join(cards)
@@ -748,7 +769,7 @@ async def callback_router(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
             for row in rows:
                 name = escape(" ".join(part for part in (row["first_name"], row["last_name"]) if part).strip())
                 username = f"@{escape(row['username'])}" if row["username"] else "غير متوفر"
-                phone = f"\nرقم الهاتف: <code>{escape(row['phone'])}</code>" if row["phone"] else ""
+                phone = f"\nرقم الهاتف: {_format_copyable_phone(row['phone'])}" if row["phone"] else ""
                 title = escape(row["channel_title"] or str(row["chat_id"]))
                 emoji = REACTIONS.get(row["reaction"], row["reaction"])
                 cards.append(
