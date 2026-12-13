@@ -8,6 +8,7 @@ import re
 import sqlite3
 import asyncio
 import datetime
+from html import escape
 from typing import Any
 
 from telegram import (
@@ -19,7 +20,7 @@ from telegram import (
     MessageEntity,
     Update,
 )
-from telegram.constants import ChatType
+from telegram.constants import ChatType, ParseMode
 from telegram.error import BadRequest, NetworkError, RetryAfter, TelegramError, TimedOut
 from telegram.ext import (
     CallbackQueryHandler,
@@ -397,7 +398,11 @@ def _restored_entities(raw: list[dict[str, Any]], bot: Any) -> list[MessageEntit
     return [entity for item in raw if (entity := MessageEntity.de_json(item, bot))] or None
 
 
-def _fans_keyboard(offset: int, total: int, page_size: int = 10) -> InlineKeyboardMarkup:
+def _fans_keyboard(
+    offset: int,
+    total: int,
+    page_size: int = 10,
+) -> InlineKeyboardMarkup:
     rows = []
     if offset > 0:
         rows.append([InlineKeyboardButton("⬅️ السابق", callback_data=f"pub:fans:{max(0, offset-page_size)}")])
@@ -408,7 +413,11 @@ def _fans_keyboard(offset: int, total: int, page_size: int = 10) -> InlineKeyboa
 
 
 def _post_fans_keyboard(
-    chat_id: int, message_id: int, offset: int, total: int, page_size: int = 10
+    chat_id: int,
+    message_id: int,
+    offset: int,
+    total: int,
+    page_size: int = 10,
 ) -> InlineKeyboardMarkup:
     rows = []
     if offset > 0:
@@ -439,16 +448,15 @@ def _render_post_fans(rows: list[Any], total: int, message_id: int) -> str:
         return f"💖 معجبو المنشور {message_id}\n\nلا توجد تفاعلات مسجلة لهذا المنشور."
     cards = []
     for row in rows:
-        name = " ".join(part for part in (row["first_name"], row["last_name"]) if part).strip()
-        username = f"@{row['username']}" if row["username"] else "غير متوفر"
-        phone = f"\nرقم الهاتف: {row['phone']}" if row["phone"] else ""
-        title = row["channel_title"] or str(row["chat_id"])
+        name = escape(" ".join(part for part in (row["first_name"], row["last_name"]) if part).strip())
+        username = f"@{escape(row['username'])}" if row["username"] else "غير متوفر"
+        phone = f"\nرقم الهاتف: <code>{escape(row['phone'])}</code>" if row["phone"] else ""
+        title = escape(row["channel_title"] or str(row["chat_id"]))
         emoji = REACTIONS.get(row["reaction"], row["reaction"])
         cards.append(
-            f"المستخدم: {emoji} {name or 'اسم غير متوفر'}\n"
-            f"🕒الوقت: {_format_reaction_time(row['updated_at'])}\n"
+            f"{emoji} {name or 'اسم غير متوفر'} — 🕒 {_format_reaction_time(row['updated_at'])} (+03:00)\n"
             f"اليوزرنيم: {username}\n"
-            f"معرّف تلغرام: {row['user_id']}{phone}\n"
+            f"معرّف Telegram: <code>{row['user_id']}</code>{phone}\n"
             f"القناة: {title}"
         )
     return f"💖 معجبو المنشور {message_id} — {total} تفاعل\n\n" + "\n\n".join(cards)
@@ -524,9 +532,17 @@ def _keyboard_from_data(
     return InlineKeyboardMarkup(keyboard) if keyboard else None
 
 
-async def _safe_edit(query, text: str, markup: InlineKeyboardMarkup | None = None) -> None:
+async def _safe_edit(
+    query,
+    text: str,
+    markup: InlineKeyboardMarkup | None = None,
+    parse_mode: str | None = None,
+) -> None:
     try:
-        await query.edit_message_text(text, reply_markup=markup)
+        kwargs = {"reply_markup": markup}
+        if parse_mode:
+            kwargs["parse_mode"] = parse_mode
+        await query.edit_message_text(text, **kwargs)
     except BadRequest as exc:
         if "message is not modified" not in str(exc).lower():
             raise
@@ -613,24 +629,30 @@ async def _show_prompt_result(
     context: ContextTypes.DEFAULT_TYPE,
     text: str,
     markup: InlineKeyboardMarkup,
+    parse_mode: str | None = None,
 ) -> None:
     prompt_id = context.user_data.pop("publisher_prompt_message_id", None)
     if prompt_id and update.effective_chat:
         try:
+            kwargs = {"chat_id": update.effective_chat.id, "message_id": int(prompt_id), "text": text, "reply_markup": markup}
+            if parse_mode:
+                kwargs["parse_mode"] = parse_mode
             await context.bot.edit_message_text(
-                chat_id=update.effective_chat.id,
-                message_id=int(prompt_id),
-                text=text,
-                reply_markup=markup,
+                **kwargs,
             )
             return
         except TelegramError:
             logger.debug("Could not update publisher prompt", exc_info=True)
     if update.effective_chat:
+        kwargs = {
+            "chat_id": update.effective_chat.id,
+            "text": text,
+            "reply_markup": markup,
+        }
+        if parse_mode:
+            kwargs["parse_mode"] = parse_mode
         await context.bot.send_message(
-            chat_id=update.effective_chat.id,
-            text=text,
-            reply_markup=markup,
+            **kwargs,
         )
 
 
@@ -723,22 +745,22 @@ async def callback_router(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
         if rows:
             cards = []
             for row in rows:
-                name = " ".join(part for part in (row["first_name"], row["last_name"]) if part).strip()
-                username = f"@{row['username']}" if row["username"] else "غير متوفر"
-                phone = f"\nرقم الهاتف: {row['phone']}" if row["phone"] else ""
-                title = row["channel_title"] or str(row["chat_id"])
+                name = escape(" ".join(part for part in (row["first_name"], row["last_name"]) if part).strip())
+                username = f"@{escape(row['username'])}" if row["username"] else "غير متوفر"
+                phone = f"\nرقم الهاتف: <code>{escape(row['phone'])}</code>" if row["phone"] else ""
+                title = escape(row["channel_title"] or str(row["chat_id"]))
                 emoji = REACTIONS.get(row["reaction"], row["reaction"])
                 cards.append(
                     f"{emoji} {name or 'اسم غير متوفر'} — 🕒 {_format_reaction_time(row['updated_at'])} (+03:00)\n"
                     f"اليوزرنيم: {username}\n"
-                    f"معرّف Telegram: {row['user_id']}{phone}\n"
+                    f"معرّف Telegram: <code>{row['user_id']}</code>{phone}\n"
                     f"المنشور: {title} — {row['message_id']}"
                 )
             text = f"💖 سجل المعجبين — {total} تفاعل مسجل\n\n" + "\n\n".join(cards)
         else:
             text = "💖 سجل المعجبين\n\nلا توجد تفاعلات مسجلة حتى الآن."
         await query.answer()
-        await _safe_edit(query, text, _fans_keyboard(offset, total))
+        await _safe_edit(query, text, _fans_keyboard(offset, total), parse_mode=ParseMode.HTML)
         return CHOOSE_CHANNEL
     if data == "pub:fans_post":
         await query.answer()
@@ -764,7 +786,10 @@ async def callback_router(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
             text = _render_post_fans(rows, total, message_id)
             await query.answer()
             await _safe_edit(
-                query, text, _post_fans_keyboard(chat_id, message_id, offset, total)
+                query,
+                text,
+                _post_fans_keyboard(chat_id, message_id, offset, total),
+                parse_mode=ParseMode.HTML,
             )
             return CHOOSE_CHANNEL
         except (TypeError, ValueError):
@@ -1237,6 +1262,7 @@ async def receive_fans_post_link(update: Update, context: ContextTypes.DEFAULT_T
         context,
         _render_post_fans(rows, total, message_id),
         _post_fans_keyboard(int(chat.id), message_id, 0, total),
+        parse_mode=ParseMode.HTML,
     )
     return CHOOSE_CHANNEL
 
