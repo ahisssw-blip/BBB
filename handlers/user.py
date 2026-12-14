@@ -104,7 +104,7 @@ logger = logging.getLogger(__name__)
 
 
 async def clear_waiting_inputs(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """Cancel message-entry modes when the user interacts with another bot control."""
+    """Reset transient input state on commands; clear relevant modes on callbacks."""
     user = getattr(update, "effective_user", None)
     if user is None:
         return
@@ -115,32 +115,39 @@ async def clear_waiting_inputs(update: Update, context: ContextTypes.DEFAULT_TYP
         return
     if update_id is not None:
         user_data["_input_cleanup_update_id"] = update_id
-    user_data["waiting_code"] = False
-    for key in (
-        "gift_waiting_code",
-        "gift_waiting_phone",
-        "gift_offer_url",
-        "temporary_payment_token",
-        "pay_method",
-        "sub_type",
-        "offer_waiting_payment_id",
-        "payment_rejection",
-        "payment_partial_acceptance",
-        "subscription_revoke_reason",
-        "support_action",
-    ):
-        user_data.pop(key, None)
-
     callback = getattr(update, "callback_query", None)
     callback_data = getattr(callback, "data", "") or ""
-    if not (
-        user.id in ADMIN_IDS and callback_data.startswith(("bcast:", "adm_gift:"))
-    ):
-        user_data.pop("admin_action", None)
-        user_data.pop("replying_to_user", None)
-    # This button is an explicit alternative to typing the optional description.
-    if callback_data != "offer_admin:skip_details":
-        user_data.pop("offer_admin_flow", None)
+    if getattr(update, "message", None) is not None:
+        # A slash command acts like a per-user reset: discard every transient
+        # prompt/workflow value but keep this update's idempotence marker.
+        user_data.clear()
+        if update_id is not None:
+            user_data["_input_cleanup_update_id"] = update_id
+    else:
+        user_data["waiting_code"] = False
+        for key in (
+            "gift_waiting_code",
+            "gift_waiting_phone",
+            "gift_offer_url",
+            "temporary_payment_token",
+            "pay_method",
+            "sub_type",
+            "offer_waiting_payment_id",
+            "payment_rejection",
+            "payment_partial_acceptance",
+            "subscription_revoke_reason",
+            "support_action",
+        ):
+            user_data.pop(key, None)
+
+        if not (
+            user.id in ADMIN_IDS and callback_data.startswith(("bcast:", "adm_gift:"))
+        ):
+            user_data.pop("admin_action", None)
+            user_data.pop("replying_to_user", None)
+        # This button is an explicit alternative to typing the optional description.
+        if callback_data != "offer_admin:skip_details":
+            user_data.pop("offer_admin_flow", None)
 
     role = "admin" if user.id in ADMIN_IDS else "user"
     try:
