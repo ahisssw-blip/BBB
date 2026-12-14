@@ -34,7 +34,8 @@ from database import (
     db_get_due_temp_message_deletions,
     db_remove_temp_message_deletion,
     db_increment_temp_message_deletion_attempt,
-    db_is_broadcast_target
+    db_is_broadcast_target,
+    db_mark_phone_confirmation_keyboard_shown,
 )
 from locales import TEXT
 
@@ -46,8 +47,8 @@ def phone_confirmation_keyboard() -> ReplyKeyboardMarkup:
     return ReplyKeyboardMarkup(
         [[KeyboardButton("✅ تــأكــيــد ✅", request_contact=True)]],
         resize_keyboard=True,
-        one_time_keyboard=False,
-        is_persistent=True,
+        one_time_keyboard=True,
+        is_persistent=False,
     )
 
 
@@ -67,6 +68,10 @@ async def send_phone_confirmation(bot, user_id: int) -> None:
         text="لاستكمال الاشتراك، اضغط «تـأكـيـد ✅».",
         reply_markup=phone_confirmation_keyboard(),
     )
+    try:
+        await asyncio.to_thread(db_mark_phone_confirmation_keyboard_shown, int(user_id))
+    except Exception:
+        logger.exception("Could not record phone keyboard display for user_id=%s", user_id)
 
 
 async def safe_edit_message_text(query, text: str, **kwargs):
