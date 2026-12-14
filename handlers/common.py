@@ -376,18 +376,25 @@ def build_channels_keyboard(include_back: bool = False) -> InlineKeyboardMarkup:
                 row = []
         if row:
             kbd.append(row)
-
+    kbd.append(
+        [
+            InlineKeyboardButton(
+                "🔒💎الـقـنـوات الـخـاصـة💎🔒",
+                callback_data="private_channels",
+                style="primary",
+            )
+        ]
+    )
     # حالة الاشتراك - أزرق
     kbd.append(
         [
             InlineKeyboardButton(
                 "📋 حـالـة اشـتـراكـي 📋",
                 callback_data="subscription_status",
-                style="primary",
+                style="success",
             )
         ]
     )
-
     # الاشتراك بالقنوات الخاصة المدفوعة - أخضر
     kbd.append(
         [
@@ -400,15 +407,6 @@ def build_channels_keyboard(include_back: bool = False) -> InlineKeyboardMarkup:
     )
 
     # القنوات الخاصة - أحمر (نُقل من قائمة الاشتراك إلى الواجهة الرئيسية)
-    kbd.append(
-        [
-            InlineKeyboardButton(
-                "🔒💎الـقـنـوات الـخـاصـة💎🔒",
-                callback_data="private_channels",
-                style="danger",
-            )
-        ]
-    )
 
     # التواصل معنا - أزرق
     kbd.append(
