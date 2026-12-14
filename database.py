@@ -167,6 +167,10 @@ def init_db() -> None:
                 sub_type TEXT DEFAULT '',
                 is_blocked INTEGER DEFAULT 0
             );
+            CREATE TABLE IF NOT EXISTS phone_confirmation_keyboard_pending (
+                user_id INTEGER PRIMARY KEY,
+                shown_at TEXT NOT NULL
+            );
             CREATE TABLE IF NOT EXISTS user_profile_history (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 user_id INTEGER NOT NULL,
@@ -6753,6 +6757,46 @@ def db_save_user_phone(user_id: int, phone: str) -> None:
         conn = get_db()
         conn.execute("UPDATE users SET phone=? WHERE user_id=?", (str(phone)[:64], int(user_id)))
         conn.commit()
+
+
+def db_mark_phone_confirmation_keyboard_shown(user_id: int) -> None:
+    with db_lock:
+        conn = get_db()
+        conn.execute(
+            "INSERT INTO phone_confirmation_keyboard_pending(user_id, shown_at) VALUES(?, ?) "
+            "ON CONFLICT(user_id) DO UPDATE SET shown_at=excluded.shown_at",
+            (int(user_id), datetime.datetime.now(datetime.timezone.utc).isoformat()),
+        )
+        conn.commit()
+
+
+def db_clear_phone_confirmation_keyboard(user_id: int) -> None:
+    with db_lock:
+        conn = get_db()
+        conn.execute(
+            "DELETE FROM phone_confirmation_keyboard_pending WHERE user_id=?",
+            (int(user_id),),
+        )
+        conn.commit()
+
+
+def db_is_phone_confirmation_keyboard_pending(user_id: int) -> bool:
+    with db_lock:
+        return bool(
+            get_db().execute(
+                "SELECT 1 FROM phone_confirmation_keyboard_pending WHERE user_id=?",
+                (int(user_id),),
+            ).fetchone()
+        )
+
+
+def db_list_phone_confirmation_keyboard_users(limit: int = 5000) -> list[int]:
+    with db_lock:
+        rows = get_db().execute(
+            "SELECT user_id FROM phone_confirmation_keyboard_pending ORDER BY shown_at LIMIT ?",
+            (max(1, min(int(limit), 10000)),),
+        ).fetchall()
+        return [int(row[0]) for row in rows]
 
 
 def db_has_approved_gift_request(user_id: int) -> bool:
