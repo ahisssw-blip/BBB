@@ -466,7 +466,7 @@ async def show_single_private_sub(update: Update, context: ContextTypes.DEFAULT_
                 [
                     InlineKeyboardButton(
                         "🔙 رجــوع",
-                        callback_data="private_sub",
+                        callback_data="main_menu",
                     )
                 ],
             ]
@@ -492,7 +492,7 @@ async def show_single_private_sub(update: Update, context: ContextTypes.DEFAULT_
             "يجب تجهيز دعوات Telegram المؤقتة وتدوير الروابط تشغيلياً قبل التفعيل."
         )
         keyboard = InlineKeyboardMarkup(
-            [[InlineKeyboardButton("🔙 رجــوع", callback_data="private_sub")]]
+            [[InlineKeyboardButton("🔙 رجــوع", callback_data="main_menu")]]
         )
         if update.callback_query:
             await update.callback_query.edit_message_text(text, reply_markup=keyboard)
@@ -512,7 +512,7 @@ async def show_single_private_sub(update: Update, context: ContextTypes.DEFAULT_
         keyboard.append(row)
 
     # زر الرجوع في سطر مستقل
-    keyboard.append([InlineKeyboardButton("🔙 رجــوع", callback_data="private_sub")])
+    keyboard.append([InlineKeyboardButton("🔙 رجــوع", callback_data="main_menu")])
 
     text = TEXT["single_private_intro"]
 
