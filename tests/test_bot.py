@@ -2976,8 +2976,8 @@ class SubscriptionFeatureTests(unittest.TestCase):
         button = keyboard.keyboard[0][0]
         self.assertTrue(button.request_contact)
         self.assertEqual(button.text, "📱 مشاركة رقم الهاتف")
-        self.assertFalse(keyboard.one_time_keyboard)
-        self.assertTrue(keyboard.is_persistent)
+        self.assertTrue(keyboard.one_time_keyboard)
+        self.assertFalse(keyboard.is_persistent)
 
         bot = FakeBot()
         asyncio.run(send_phone_confirmation(bot, 8181))
@@ -2998,22 +2998,49 @@ class SubscriptionFeatureTests(unittest.TestCase):
         context = SimpleNamespace(user_data={}, bot=bot)
         asyncio.run(handle_callback(update, context))
         self.assertTrue(bot.sent[-1][1]["reply_markup"].keyboard[0][0].request_contact)
+        self.assertTrue(database.db_is_phone_confirmation_keyboard_pending(user.id))
+        database.db_clear_phone_confirmation_keyboard(user.id)
 
-    def test_typed_confirmation_reopens_phone_keyboard_without_faking_phone_number(self):
-        from handlers.user import handle_text
+    def test_show_phone_button_preserves_phone_wait_state(self):
+        from handlers.user import clear_waiting_inputs
+
+        user = FakeUser(8182)
+        context = SimpleNamespace(
+            user_data={"gift_waiting_phone": True, "gift_offer_url": "https://example.test"}
+        )
+        update = SimpleNamespace(
+            effective_user=user,
+            callback_query=FakeQuery("phone_share:show"),
+            update_id=818200,
+        )
+
+        asyncio.run(clear_waiting_inputs(update, context))
+
+        self.assertTrue(context.user_data["gift_waiting_phone"])
+        self.assertEqual(context.user_data["gift_offer_url"], "https://example.test")
+
+    def test_any_message_during_phone_wait_cancels_and_hides_keyboard(self):
+        from telegram import ReplyKeyboardRemove
+        from handlers.user import cancel_phone_confirmation_on_interaction, handle_text
 
         user = FakeUser(8183, "Phone User", "phone_user")
         database.db_upsert_user(user)
+        database.db_grant_subscription_silently(user.id, user.id, 30)
+        database.db_mark_phone_confirmation_keyboard_shown(user.id)
         message = FakeMessage("تأكيد")
-        update = SimpleNamespace(effective_user=user, message=message)
+        update = SimpleNamespace(
+            effective_user=user,
+            effective_chat=SimpleNamespace(type="private"),
+            message=message,
+            update_id=818300,
+        )
         bot = FakeBot()
         context = SimpleNamespace(user_data={"gift_waiting_phone": True}, bot=bot)
 
+        asyncio.run(cancel_phone_confirmation_on_interaction(update, context))
         asyncio.run(handle_text(update, context))
 
-        self.assertEqual(len(bot.sent), 2)
-        self.assertIn("كتابة", message.replies[0][0])
-        self.assertTrue(bot.sent[1][1]["reply_markup"].keyboard[0][0].request_contact)
-        self.assertFalse(bool(database.get_db().execute(
-            "SELECT phone FROM users WHERE user_id=?", (user.id,)
-        ).fetchone()["phone"]))
+        self.assertEqual(len(bot.sent), 0)
+        self.assertIn("إلغاء انتظار", message.replies[0][0])
+        self.assertIsInstance(message.replies[0][1]["reply_markup"], ReplyKeyboardRemove)
+        self.assertFalse(database.db_is_phone_confirmation_keyboard_pending(user.id))
