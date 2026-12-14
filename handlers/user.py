@@ -45,6 +45,9 @@ from database import (
     db_record_gift_phone,
     db_get_monitoring_enabled,
     db_clear_support_input_mode,
+    db_clear_phone_confirmation_keyboard,
+    db_is_phone_confirmation_keyboard_pending,
+    db_mark_phone_confirmation_keyboard_shown,
 )
 from handlers.admin import (
     handle_admin_callback,
@@ -103,6 +106,50 @@ from utils.anti_spam import is_spamming, spam_warned, SPAM_MUTE_SECONDS
 logger = logging.getLogger(__name__)
 
 
+async def cancel_phone_confirmation_on_interaction(
+    update: Update, context: ContextTypes.DEFAULT_TYPE
+) -> None:
+    """Remove a displayed phone keyboard when the user chooses another action."""
+    user = getattr(update, "effective_user", None)
+    chat = getattr(update, "effective_chat", None)
+    if not user or not chat or getattr(chat, "type", "") != "private":
+        return
+
+    callback = getattr(update, "callback_query", None)
+    if callback and (callback.data or "") == "phone_share:show":
+        return
+    message = getattr(update, "message", None)
+    if message and getattr(message, "contact", None):
+        return
+
+    if not await asyncio.to_thread(db_is_phone_confirmation_keyboard_pending, user.id):
+        return
+
+    context.user_data.pop("phone_confirmation_pending", None)
+    context.user_data.pop("gift_waiting_phone", None)
+    context.user_data.pop("gift_offer_url", None)
+    context.user_data["_phone_confirmation_cancelled_update_id"] = getattr(
+        update, "update_id", None
+    )
+    try:
+        if message is not None:
+            await message.reply_text(
+                "تم إلغاء انتظار مشاركة رقم الهاتف.",
+                reply_markup=ReplyKeyboardRemove(),
+            )
+        else:
+            await context.bot.send_message(
+                chat_id=user.id,
+                text="تم إلغاء انتظار مشاركة رقم الهاتف.",
+                reply_markup=ReplyKeyboardRemove(),
+            )
+    except TelegramError:
+        logger.exception("Could not remove pending phone keyboard for user_id=%s", user.id)
+        return
+
+    await asyncio.to_thread(db_clear_phone_confirmation_keyboard, user.id)
+
+
 async def clear_waiting_inputs(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Reset transient input state on commands; clear relevant modes on callbacks."""
     user = getattr(update, "effective_user", None)
@@ -117,6 +164,8 @@ async def clear_waiting_inputs(update: Update, context: ContextTypes.DEFAULT_TYP
         user_data["_input_cleanup_update_id"] = update_id
     callback = getattr(update, "callback_query", None)
     callback_data = getattr(callback, "data", "") or ""
+    if callback_data == "phone_share:show":
+        return
     if getattr(update, "message", None) is not None:
         # A slash command acts like a per-user reset: discard every transient
         # prompt/workflow value but keep this update's idempotence marker.
@@ -875,12 +924,15 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
 
     if data == "phone_share:show":
-        await safe_send(
+        sent = await safe_send(
             context.bot,
             user.id,
             text="زر تـأكـيـد ظاهر الآن اسفل لوحة الكتابة. اضغطه لإتمام اشتراكك.",
             reply_markup=phone_confirmation_keyboard(),
         )
+        if sent:
+            context.user_data["phone_confirmation_pending"] = True
+            await asyncio.to_thread(db_mark_phone_confirmation_keyboard_shown, user.id)
         return
 
     if data in ("main_menu", "back_to_start"):
@@ -1223,20 +1275,39 @@ async def handle_contact(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not user or not contact:
         return
     subscription = db_get_subscription_status(user.id)
+    keyboard_pending = await asyncio.to_thread(
+        db_is_phone_confirmation_keyboard_pending, user.id
+    )
     if not (
         context.user_data.get("gift_waiting_phone")
         or db_has_approved_gift_request(user.id)
         or str(subscription.get("status") or "").lower() == "active"
     ):
+        if keyboard_pending:
+            context.user_data.pop("phone_confirmation_pending", None)
+            await update.message.reply_text(
+                "تم إلغاء انتظار مشاركة رقم الهاتف.",
+                reply_markup=ReplyKeyboardRemove(),
+            )
+            await asyncio.to_thread(db_clear_phone_confirmation_keyboard, user.id)
         return
     if not contact.user_id or int(contact.user_id) != int(user.id):
-        await update.message.reply_text("يرجى استخدام الزر لمشاركة رقم هاتفك الشخصي.")
+        context.user_data.pop("gift_waiting_phone", None)
+        context.user_data.pop("gift_offer_url", None)
+        context.user_data.pop("phone_confirmation_pending", None)
+        await update.message.reply_text(
+            "تم إلغاء انتظار مشاركة رقم الهاتف. لم تتم مشاركة جهة اتصالك الشخصية.",
+            reply_markup=ReplyKeyboardRemove(),
+        )
+        await asyncio.to_thread(db_clear_phone_confirmation_keyboard, user.id)
         return
 
     offer_url = context.user_data.pop("gift_offer_url", None) or db_get_approved_gift_offer(user.id)
     db_save_user_phone(user.id, contact.phone_number)
     db_record_gift_phone(user.id, contact.phone_number)
     context.user_data.pop("gift_waiting_phone", None)
+    context.user_data.pop("phone_confirmation_pending", None)
+    await asyncio.to_thread(db_clear_phone_confirmation_keyboard, user.id)
     await update.message.reply_text(
         "✅ تم استلام التأكيد بنجاح.", reply_markup=ReplyKeyboardRemove()
     )
@@ -1257,8 +1328,18 @@ async def handle_contact(update: Update, context: ContextTypes.DEFAULT_TYPE):
 async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user = update.effective_user
     text = update.message.text or update.message.caption or ""
+    cancelled_phone_prompt = (
+        context.user_data.pop("_phone_confirmation_cancelled_update_id", None)
+        == getattr(update, "update_id", None)
+    )
     if not isinstance(text, str):
         text = ""
+    if (
+        cancelled_phone_prompt
+        and user.id not in ADMIN_IDS
+        and text.strip().casefold() in {"تأكيد", "تاكيد"}
+    ):
+        return
     if (
         not text
         and not getattr(update.message, "forward_origin", None)
@@ -1375,7 +1456,7 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
             or db_has_approved_gift_request(user.id)
             or str(subscription.get("status") or "").lower() == "active"
         )
-        if phone_confirmation_pending:
+        if phone_confirmation_pending and not cancelled_phone_prompt:
             await send_phone_confirmation(context.bot, user.id)
             await update.message.reply_text(
                 "أعدت إظهار زر مشاركة الرقم. كتابة «تأكيد» لا ترسل رقمك؛ اضغط الزر "
