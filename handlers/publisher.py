@@ -60,13 +60,9 @@ WAIT_FANS_LINK = 18
 
 CANCEL = "pub:cancel"
 REACTIONS = {
-    "thumbs_up": "👍",
     "heart": "❤️",
     "fire": "🔥",
-    "clap": "👏",
-    "heart_eyes": "😍",
-    "laugh": "😂",
-    "sad": "😢",
+    "hundred": "💯",
 }
 REACTION_CHOICES = REACTIONS.copy()
 
