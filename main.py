@@ -51,6 +51,7 @@ from handlers.user import (
     handle_text,
     clear_waiting_inputs,
     cancel_pending_admin_action,
+    cancel_phone_confirmation_on_interaction,
 )
 from locales import TEXT
 from utils.anti_spam import (
@@ -540,6 +541,16 @@ def main():
         .build()
     )
     app.add_error_handler(global_error_handler)
+
+    # A pending contact keyboard is dismissed on the user's next non-contact
+    # message, command, or other callback; no background messages are sent.
+    app.add_handler(
+        CallbackQueryHandler(cancel_phone_confirmation_on_interaction), group=-2
+    )
+    app.add_handler(
+        MessageHandler(filters.ALL & ~filters.CONTACT, cancel_phone_confirmation_on_interaction),
+        group=-2,
+    )
 
     # Any button press or slash command cancels an outstanding message-entry prompt.
     # Run in an earlier group so specialized callback handlers (including publisher
