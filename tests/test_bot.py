@@ -1839,11 +1839,13 @@ class BotIntegrationTests(unittest.TestCase):
     def test_10_channel_buttons_keep_three_columns_and_main_actions_last(self):
         markup = main.build_channels_keyboard()
         rows = markup.inline_keyboard
-        channel_rows = rows[:-3]
+        channel_rows = rows[:-4]
         self.assertTrue(all(1 <= len(row) <= 3 for row in channel_rows))
         self.assertTrue(all(len(row) == 3 for row in channel_rows[:-1]))
-        self.assertEqual(rows[-3][0].callback_data, "subscription_status")
-        self.assertEqual(rows[-2][0].callback_data, "private_sub")
+        self.assertEqual(rows[-4][0].callback_data, "subscription_status")
+        self.assertEqual(rows[-3][0].callback_data, "private_sub")
+        self.assertEqual(rows[-2][0].callback_data, "private_channels")
+        self.assertEqual(rows[-2][0].style, "danger")
         self.assertEqual(rows[-1][0].callback_data, "support")
 
     def test_11_start_command_renders_welcome_and_keyboard(self):
