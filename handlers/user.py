@@ -293,12 +293,6 @@ async def show_private_sub_menu(update: Update, context: ContextTypes.DEFAULT_TY
 
     kbd = InlineKeyboardMarkup(
         [
-            [
-                InlineKeyboardButton(
-                    "🔒💎الـقـنـوات الـخـاصـة💎🔒", callback_data="private_channels",
-                    style="danger",
-                )
-            ],
             [InlineKeyboardButton("🎁 إدخال كود اشتراك هدية", callback_data="gift_code", style="primary",)],
             [InlineKeyboardButton("🪙  الدفع عن طريق USDT  🪙", callback_data="meth_usdt", style="success",)],
             [InlineKeyboardButton("📝  الــتــفــاصــيــل  📝", callback_data="sub_details")],
@@ -497,10 +491,13 @@ async def show_single_private_sub(update: Update, context: ContextTypes.DEFAULT_
             "تم التحقق من اشتراكك، لكن روابط الدعوة الخاصة غير مفعّلة في هذه النسخة المحلية.\n"
             "يجب تجهيز دعوات Telegram المؤقتة وتدوير الروابط تشغيلياً قبل التفعيل."
         )
+        keyboard = InlineKeyboardMarkup(
+            [[InlineKeyboardButton("🔙 رجــوع", callback_data="private_sub")]]
+        )
         if update.callback_query:
-            await update.callback_query.edit_message_text(text)
+            await update.callback_query.edit_message_text(text, reply_markup=keyboard)
         else:
-            await update.message.reply_text(text)
+            await update.message.reply_text(text, reply_markup=keyboard)
         return
 
     row = []
