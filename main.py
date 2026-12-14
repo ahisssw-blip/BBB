@@ -548,14 +548,16 @@ def main():
     app.add_handler(MessageHandler(filters.COMMAND, clear_waiting_inputs), group=-1)
 
     # Register the publisher conversation before generic messages/callbacks so its steps are consumed first.
+    # Commands run in the next group: if one arrives during a conversation, its
+    # fallback ends that conversation and the same update then reaches the command.
     app.add_handler(build_publisher_conversation())
-    app.add_handler(CommandHandler("start", cmd_start))
-    app.add_handler(CommandHandler("admin", cmd_admin))
-    app.add_handler(CommandHandler("sham_cash_link", cmd_sham_cash_link))
-    app.add_handler(CommandHandler("ban_user_bot", cmd_admin_bot_ban))
-    app.add_handler(CommandHandler("ban_user_channels", cmd_admin_channel_ban))
-    app.add_handler(CommandHandler("help", cmd_help))
-    app.add_handler(MessageHandler(filters.COMMAND, cancel_pending_admin_action))
+    app.add_handler(CommandHandler("start", cmd_start), group=1)
+    app.add_handler(CommandHandler("admin", cmd_admin), group=1)
+    app.add_handler(CommandHandler("sham_cash_link", cmd_sham_cash_link), group=1)
+    app.add_handler(CommandHandler("ban_user_bot", cmd_admin_bot_ban), group=1)
+    app.add_handler(CommandHandler("ban_user_channels", cmd_admin_channel_ban), group=1)
+    app.add_handler(CommandHandler("help", cmd_help), group=1)
+    app.add_handler(MessageHandler(filters.COMMAND, cancel_pending_admin_action), group=1)
     app.add_handler(
         ChatMemberHandler(
             track_bot_channel,
