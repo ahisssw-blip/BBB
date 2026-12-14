@@ -293,17 +293,16 @@ async def show_private_sub_menu(update: Update, context: ContextTypes.DEFAULT_TY
 
     kbd = InlineKeyboardMarkup(
         [
-            [InlineKeyboardButton("🎁 إدخال كود اشتراك هدية", callback_data="gift_code", style="primary",)],
-            [InlineKeyboardButton("🪙  الدفع عن طريق USDT  🪙", callback_data="meth_usdt", style="success",)],
-            [InlineKeyboardButton("📝  الــتــفــاصــيــل  📝", callback_data="sub_details")],
             [
                 InlineKeyboardButton(
-                    "💬  تواصل معنا لأي طريقة دفع أخرى  💬", callback_data="support:private"
+                    "🔑🔓الاشـتـراك الـفـوري🔓🔑",
+                    callback_data="meth_usdt",
+                    style="success",
                 )
             ],
             [
                 InlineKeyboardButton(
-                    BTNS.get("btn_back", "🔙 رجــوع"), callback_data="back_to_start"
+                    BTNS.get("btn_back", "🔙 رجــوع"), callback_data="main_menu"
                 )
             ],
         ]
@@ -312,11 +311,7 @@ async def show_private_sub_menu(update: Update, context: ContextTypes.DEFAULT_TY
     text = (
         f"💎 *{label}*\n\n"
         f"💰 السعر: *{price_usd}$*\n\n"
-        "● الإشتراك الآلي عن طريق البوت ، متوفر حالياً فقط عن طريق العملات الرقمية USDT.\n\n\n"
-        "‏▬▬▬▬▬▬▬▬▬▬▬‏▬‏▬\n\n"
-        "*‏🔴 للإشتراك والدفع بأي طريقة أُخرى ، تواصل معنا.*\n\n"
-        "🌍 *متوفر جميع طرق الدفع من كل أنحاء العالم.* 🌎\n\n"
-        "✅"
+        "● اضغط «الاشتراك الفوري» لعرض تفاصيل الدفع وإتمام الاشتراك عبر USDT."
     )
 
     if update.callback_query:
@@ -450,38 +445,7 @@ async def show_single_private_sub(update: Update, context: ContextTypes.DEFAULT_
     user = update.effective_user
 
     if not user or not db_is_vip_active(user.id):
-        text = (
-            "🔒 الوصول إلى القنوات الخاصة مخصص لمشتركي VIP فقط.\n\n"
-            "يمكنك الإشتراك في أي وقت. "
-            "بعد الاشتراك يمكنك الوصول الكامل والدائم للقنوات الخاصة."
-        )
-        keyboard = InlineKeyboardMarkup(
-            [
-                [
-                    InlineKeyboardButton(
-                        "🔑🔓الاشـتـراك الـفـوري🔓🔑",
-                        callback_data="meth_usdt",
-                    )
-                ],
-                [
-                    InlineKeyboardButton(
-                        "🔙 رجــوع",
-                        callback_data="main_menu",
-                    )
-                ],
-            ]
-        )
-
-        if update.callback_query:
-            await update.callback_query.edit_message_text(
-                text,
-                reply_markup=keyboard,
-            )
-        else:
-            await update.message.reply_text(
-                text,
-                reply_markup=keyboard,
-            )
+        await show_private_sub_menu(update, context)
         return
     channels = load_single_private_channels()
     keyboard = []
@@ -934,13 +898,13 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await show_main_menu(update, context)
 
     elif data == "private_sub":
-        await show_private_sub_menu(update, context)
+        await show_single_private_sub(update, context)
 
     elif data == "gift_code":
         context.user_data["gift_waiting_code"] = True
         await query.edit_message_text(
             "🎁 أرسل كود الاشتراك الهدية الآن.",
-            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔙 رجوع", callback_data="private_sub")]]),
+            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔙 رجوع", callback_data="main_menu")]]),
         )
 
     elif data == "subscription_status":
@@ -957,7 +921,7 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             "details", "اشتراك VIP يمنحك الوصول لكافة القنوات الخاصة بشكل دائم."
         )
         kbd = InlineKeyboardMarkup(
-            [[InlineKeyboardButton("🔙 رجــوع", callback_data="private_sub")]]
+            [[InlineKeyboardButton("🔙 رجــوع", callback_data="main_menu")]]
         )
         await query.edit_message_text(details, reply_markup=kbd, parse_mode=ParseMode.MARKDOWN)
 
@@ -967,12 +931,16 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         context.user_data["sub_type"] = "VIP"
 
         back_kbd = InlineKeyboardMarkup(
-            [[InlineKeyboardButton("🔙 رجوع", callback_data="private_sub")]]
+            [[InlineKeyboardButton("🔙 رجوع", callback_data="main_menu")]]
         )
 
         if method == "usdt":
+            subscription_details = str(
+                SUBS.get("VIP", {}).get("details", "") or ""
+            ).strip()
+            details_prefix = f"{subscription_details}\n\n" if subscription_details else ""
             await query.edit_message_text(
-                f"🪙 *USDT*\n\n"
+                f"{details_prefix}🪙 *USDT*\n\n"
                 f"قم بتحويل {SUBS.get('VIP', {}).get('price_usd', 15)}$ إلى أحد المحافظ التالية:\n\n"
                 f"BEP20:\n`{WALLETS.get('usdt_bep20')}`\n\n"
                 f"TRC20:\n`{WALLETS.get('usdt_trc20')}`\n\n"
