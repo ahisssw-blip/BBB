@@ -1842,11 +1842,12 @@ class BotIntegrationTests(unittest.TestCase):
         channel_rows = rows[:-4]
         self.assertTrue(all(1 <= len(row) <= 3 for row in channel_rows))
         self.assertTrue(all(len(row) == 3 for row in channel_rows[:-1]))
-        self.assertEqual(rows[-4][0].callback_data, "subscription_status")
-        self.assertEqual(rows[-3][0].callback_data, "private_sub")
-        self.assertEqual(rows[-2][0].callback_data, "private_channels")
-        self.assertEqual(rows[-2][0].style, "danger")
+        self.assertEqual(rows[-4][0].callback_data, "private_channels")
+        self.assertEqual(rows[-4][0].style, "danger")
+        self.assertEqual(rows[-3][0].callback_data, "gift_code")
+        self.assertEqual(rows[-2][0].callback_data, "subscription_status")
         self.assertEqual(rows[-1][0].callback_data, "support")
+        self.assertNotIn("private_sub", [row[0].callback_data for row in rows])
 
     def test_11_start_command_renders_welcome_and_keyboard(self):
         user = FakeUser(1101, "Alice")
