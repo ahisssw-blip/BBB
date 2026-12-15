@@ -122,7 +122,13 @@ async def cancel_phone_confirmation_on_interaction(
     if message and getattr(message, "contact", None):
         return
 
-    if not await asyncio.to_thread(db_is_phone_confirmation_keyboard_pending, user.id):
+    message_text = (getattr(message, "text", "") or "").strip()
+    command = message_text.split(maxsplit=1)[0].split("@", 1)[0].lower() if message_text else ""
+    is_start_command = command == "/start"
+    keyboard_pending = await asyncio.to_thread(
+        db_is_phone_confirmation_keyboard_pending, user.id
+    )
+    if not keyboard_pending and not is_start_command:
         return
 
     context.user_data.pop("phone_confirmation_pending", None)
@@ -134,13 +140,17 @@ async def cancel_phone_confirmation_on_interaction(
     try:
         if message is not None:
             await message.reply_text(
-                "تم إلغاء انتظار مشاركة رقم الهاتف.",
+                "تم إلغاء انتظار مشاركة رقم الهاتف."
+                if keyboard_pending
+                else "تم تحديث القائمة.",
                 reply_markup=ReplyKeyboardRemove(),
             )
         else:
             await context.bot.send_message(
                 chat_id=user.id,
-                text="تم إلغاء انتظار مشاركة رقم الهاتف.",
+                text="تم إلغاء انتظار مشاركة رقم الهاتف."
+                if keyboard_pending
+                else "تم تحديث القائمة.",
                 reply_markup=ReplyKeyboardRemove(),
             )
     except TelegramError:
