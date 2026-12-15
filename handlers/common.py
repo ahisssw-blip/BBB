@@ -523,7 +523,7 @@ def build_channels_keyboard(include_back: bool = False) -> InlineKeyboardMarkup:
             InlineKeyboardButton(
                 "📋 حـالـة اشـتـراكـي 📋",
                 callback_data="subscription_status",
-                style="success",
+                style="primary",
             )
         ]
     )
