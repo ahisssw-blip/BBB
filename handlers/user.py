@@ -68,6 +68,7 @@ from handlers.common import (
     safe_send,
     phone_confirmation_keyboard,
     send_phone_confirmation,
+    mark_phone_keyboard_removal_target,
 )
 from handlers.referrals import (
     REFERRAL_START_PAYLOAD,
@@ -137,27 +138,7 @@ async def cancel_phone_confirmation_on_interaction(
     context.user_data["_phone_confirmation_cancelled_update_id"] = getattr(
         update, "update_id", None
     )
-    try:
-        if message is not None:
-            await message.reply_text(
-                "تم إلغاء انتظار مشاركة رقم الهاتف."
-                if keyboard_pending
-                else "تم تحديث القائمة.",
-                reply_markup=ReplyKeyboardRemove(),
-            )
-        else:
-            await context.bot.send_message(
-                chat_id=user.id,
-                text="تم إلغاء انتظار مشاركة رقم الهاتف."
-                if keyboard_pending
-                else "تم تحديث القائمة.",
-                reply_markup=ReplyKeyboardRemove(),
-            )
-    except TelegramError:
-        logger.exception("Could not remove pending phone keyboard for user_id=%s", user.id)
-        return
-
-    await asyncio.to_thread(db_clear_phone_confirmation_keyboard, user.id)
+    mark_phone_keyboard_removal_target(user.id)
 
 
 async def clear_waiting_inputs(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
