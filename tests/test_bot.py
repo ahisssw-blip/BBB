@@ -3021,6 +3021,11 @@ class SubscriptionFeatureTests(unittest.TestCase):
 
     def test_start_removes_legacy_phone_keyboard_without_tracking_record(self):
         from telegram import ReplyKeyboardRemove
+        from handlers.common import (
+            begin_phone_keyboard_removal_update,
+            finish_phone_keyboard_removal_update,
+            install_phone_keyboard_removal_middleware,
+        )
         from handlers.user import cancel_phone_confirmation_on_interaction
 
         user = FakeUser(8184, "Legacy Phone User", "legacy_phone_user")
@@ -3031,17 +3036,85 @@ class SubscriptionFeatureTests(unittest.TestCase):
             message=message,
             update_id=818400,
         )
-        context = SimpleNamespace(user_data={}, bot=FakeBot())
+        bot = FakeBot()
+        install_phone_keyboard_removal_middleware(bot)
+        context = SimpleNamespace(user_data={}, bot=bot)
 
-        asyncio.run(cancel_phone_confirmation_on_interaction(update, context))
+        async def process_start():
+            token = begin_phone_keyboard_removal_update()
+            await cancel_phone_confirmation_on_interaction(update, context)
+            await finish_phone_keyboard_removal_update(bot, token)
 
-        self.assertEqual(len(message.replies), 1)
-        self.assertEqual(message.replies[0][0], "تم تحديث القائمة.")
-        self.assertIsInstance(message.replies[0][1]["reply_markup"], ReplyKeyboardRemove)
+        asyncio.run(process_start())
+
+        self.assertEqual(message.replies, [])
+        self.assertEqual(len(bot.sent), 1)
+        self.assertIsInstance(bot.sent[0][1]["reply_markup"], ReplyKeyboardRemove)
+        self.assertTrue(bot.sent[0][1]["disable_notification"])
+        self.assertEqual(bot.deleted, [(user.id, 7001)])
+
+    def test_phone_keyboard_removal_is_attached_to_normal_bot_reply(self):
+        from telegram import ReplyKeyboardRemove
+        from handlers.common import (
+            begin_phone_keyboard_removal_update,
+            finish_phone_keyboard_removal_update,
+            install_phone_keyboard_removal_middleware,
+            mark_phone_keyboard_removal_target,
+        )
+
+        user = FakeUser(8185)
+        database.db_mark_phone_confirmation_keyboard_shown(user.id)
+        bot = FakeBot()
+        install_phone_keyboard_removal_middleware(bot)
+
+        async def send_reply():
+            token = begin_phone_keyboard_removal_update()
+            mark_phone_keyboard_removal_target(user.id)
+            await bot.send_message(chat_id=user.id, text="📩 للتواصل مع الإدارة")
+            await finish_phone_keyboard_removal_update(bot, token)
+
+        asyncio.run(send_reply())
+
+        self.assertEqual(len(bot.sent), 1)
+        self.assertEqual(bot.sent[0][1]["text"], "📩 للتواصل مع الإدارة")
+        self.assertIsInstance(bot.sent[0][1]["reply_markup"], ReplyKeyboardRemove)
+        self.assertFalse(database.db_is_phone_confirmation_keyboard_pending(user.id))
+
+    def test_inline_reply_uses_immediately_deleted_removal_message(self):
+        from telegram import InlineKeyboardButton, InlineKeyboardMarkup, ReplyKeyboardRemove
+        from handlers.common import (
+            begin_phone_keyboard_removal_update,
+            finish_phone_keyboard_removal_update,
+            install_phone_keyboard_removal_middleware,
+            mark_phone_keyboard_removal_target,
+        )
+
+        user = FakeUser(8186)
+        database.db_mark_phone_confirmation_keyboard_shown(user.id)
+        bot = FakeBot()
+        install_phone_keyboard_removal_middleware(bot)
+        inline_markup = InlineKeyboardMarkup(
+            [[InlineKeyboardButton("متابعة", callback_data="continue")]]
+        )
+
+        async def send_reply():
+            token = begin_phone_keyboard_removal_update()
+            mark_phone_keyboard_removal_target(user.id)
+            await bot.send_message(
+                chat_id=user.id, text="الرد مع زر", reply_markup=inline_markup
+            )
+            await finish_phone_keyboard_removal_update(bot, token)
+
+        asyncio.run(send_reply())
+
+        self.assertEqual(len(bot.sent), 2)
+        self.assertEqual(bot.sent[0][1]["text"], "\u2063")
+        self.assertIsInstance(bot.sent[0][1]["reply_markup"], ReplyKeyboardRemove)
+        self.assertEqual(bot.deleted, [(user.id, 7001)])
+        self.assertIs(bot.sent[1][1]["reply_markup"], inline_markup)
 
     def test_any_message_during_phone_wait_cancels_and_hides_keyboard(self):
-        from telegram import ReplyKeyboardRemove
-        from handlers.user import cancel_phone_confirmation_on_interaction, handle_text
+        from handlers.user import cancel_phone_confirmation_on_interaction
 
         user = FakeUser(8183, "Phone User", "phone_user")
         database.db_upsert_user(user)
@@ -3058,9 +3131,10 @@ class SubscriptionFeatureTests(unittest.TestCase):
         context = SimpleNamespace(user_data={"gift_waiting_phone": True}, bot=bot)
 
         asyncio.run(cancel_phone_confirmation_on_interaction(update, context))
-        asyncio.run(handle_text(update, context))
 
         self.assertEqual(len(bot.sent), 0)
-        self.assertIn("إلغاء انتظار", message.replies[0][0])
-        self.assertIsInstance(message.replies[0][1]["reply_markup"], ReplyKeyboardRemove)
-        self.assertFalse(database.db_is_phone_confirmation_keyboard_pending(user.id))
+        self.assertEqual(message.replies, [])
+        self.assertEqual(
+            context.user_data["_phone_confirmation_cancelled_update_id"], update.update_id
+        )
+        self.assertTrue(database.db_is_phone_confirmation_keyboard_pending(user.id))
