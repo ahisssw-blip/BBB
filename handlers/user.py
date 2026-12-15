@@ -507,7 +507,7 @@ async def show_single_private_sub(update: Update, context: ContextTypes.DEFAULT_
 
     row = []
     for channel in channels:
-        row.append(InlineKeyboardButton(channel["name"], url=channel["url"], style="primary"))
+        row.append(InlineKeyboardButton(channel["name"], url=channel["url"], style="danger"))
 
         if len(row) == 3:
             keyboard.append(row)
