@@ -77,8 +77,6 @@ from database import (
     db_get_monitoring_enabled,
     db_set_monitoring_enabled,
     db_get_users_with_phone,
-    db_list_phone_confirmation_keyboard_users,
-    db_clear_phone_confirmation_keyboard,
 )
 from handlers.payment import (
     GATEWAY_NAMES,
@@ -704,7 +702,6 @@ async def _admin_home_view(user_id: int):
         [InlineKeyboardButton("📣 الإذاعة", callback_data="adm_section:broadcast")],
         [InlineKeyboardButton("⚙️ إعدادات البوت", callback_data="adm_section:settings")],
         [InlineKeyboardButton("🧰 أدوات الإدارة", callback_data="adm_section:tools")],
-        [InlineKeyboardButton("🧹 تنظيف لوحات مشاركة الرقم", callback_data="adm_phone_keyboard_cleanup")],
         [InlineKeyboardButton("🏠 البداية", callback_data="main_menu")],
     ]
     return text, InlineKeyboardMarkup(rows)
@@ -2009,59 +2006,6 @@ async def handle_admin_callback(update: Update, context: ContextTypes.DEFAULT_TY
         logger.warning("Rejected admin callback from user_id=%s", update.effective_user.id)
         return
     message = query.message
-    if data == "adm_phone_keyboard_cleanup":
-        user_ids = await asyncio.to_thread(db_list_phone_confirmation_keyboard_users)
-        removed = 0
-        send_failed = 0
-        delete_failed = 0
-        for user_id in user_ids:
-            try:
-                cleanup_message = await context.bot.send_message(
-                    chat_id=user_id,
-                    text="\u2063",
-                    reply_markup=ReplyKeyboardRemove(),
-                    disable_notification=True,
-                )
-            except TelegramError:
-                send_failed += 1
-                logger.warning(
-                    "Could not send phone keyboard removal to user_id=%s",
-                    user_id,
-                    exc_info=True,
-                )
-                await asyncio.sleep(0.05)
-                continue
-
-            removed += 1
-            await asyncio.to_thread(db_clear_phone_confirmation_keyboard, user_id)
-            try:
-                await context.bot.delete_message(
-                    chat_id=user_id,
-                    message_id=cleanup_message.message_id,
-                )
-            except TelegramError:
-                delete_failed += 1
-                logger.warning(
-                    "Phone keyboard was removed but cleanup message could not be deleted for user_id=%s",
-                    user_id,
-                    exc_info=True,
-                )
-            await asyncio.sleep(0.05)
-
-        summary = (
-            "🧹 انتهى التنظيف اليدوي.\n\n"
-            f"تم إرسال إزالة اللوحة إلى: {removed}\n"
-            f"تعذر الإرسال إلى: {send_failed}\n"
-            f"تعذر حذف رسالة الإزالة فوراً: {delete_failed}\n\n"
-            "تمت معالجة المستخدمين الذين سُجّلت لهم لوحة مشاركة الرقم فقط."
-        )
-        await query.edit_message_text(
-            summary,
-            reply_markup=InlineKeyboardMarkup(
-                [[InlineKeyboardButton("🔙 لوحة الإدارة", callback_data="adm_main")]]
-            ),
-        )
-        return
     if data == "adm_users_export":
         text, keyboard = _users_export_options_view()
         await query.edit_message_text(text, reply_markup=keyboard, parse_mode=ParseMode.HTML)
