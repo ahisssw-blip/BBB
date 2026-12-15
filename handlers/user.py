@@ -556,7 +556,6 @@ async def show_public_channels(update: Update, context: ContextTypes.DEFAULT_TYP
     channels_available = any(
         button.url for row in keyboard.inline_keyboard for button in row
     )
-    
     text = (
         "📢 <b>القنوات العامة المجانية</b>\n\n🔴 <b>سنقوم بالنشر يومياً على إحدى هذه القنوات؛</b>\nيمكنك الإشتراك بهم حميعاً 🔥\n\nاضغط على أي قناة للانتقال إليها مباشرة."
         if channels_available
