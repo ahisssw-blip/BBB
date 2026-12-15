@@ -42,6 +42,9 @@ from handlers.common import (
     resume_broadcasts,
     run_broadcast,
     cleanup_temp_broadcast_messages,
+    begin_phone_keyboard_removal_update,
+    finish_phone_keyboard_removal_update,
+    install_phone_keyboard_removal_middleware,
 )
 from handlers.user import (
     cmd_start,
@@ -88,6 +91,7 @@ class UserScopedUpdateProcessor(BaseUpdateProcessor):
         super().__init__(max_concurrent_updates)
         self._locks: dict[object, tuple[asyncio.Lock, int]] = {}
         self._locks_guard = asyncio.Lock()
+        self.bot = None
 
     @staticmethod
     def _key(update) -> object:
@@ -106,7 +110,15 @@ class UserScopedUpdateProcessor(BaseUpdateProcessor):
             self._locks[key] = (lock, users + 1)
         try:
             async with lock:
-                await coroutine
+                token = begin_phone_keyboard_removal_update()
+                try:
+                    await coroutine
+                finally:
+                    if self.bot is not None:
+                        try:
+                            await finish_phone_keyboard_removal_update(self.bot, token)
+                        except Exception:
+                            logger.exception("Could not finish phone-keyboard removal for update")
         finally:
             async with self._locks_guard:
                 lock, users = self._locks[key]
@@ -410,6 +422,7 @@ async def global_error_handler(update, context):
 
 
 async def post_init(application):
+    install_phone_keyboard_removal_middleware(application.bot)
     await application.bot.set_my_commands(
         [
             BotCommand("start", "بدء البوت 🚀"),
@@ -523,6 +536,7 @@ def main():
 
     # Keep transient Telegram failures short so one slow request does not hold up
     # the update loop. These values apply to Bot API calls and getUpdates separately.
+    update_processor = UserScopedUpdateProcessor(max_concurrent_updates=16)
     app = (
         Application.builder()
         .token(TOKEN)
@@ -536,10 +550,11 @@ def main():
         .get_updates_read_timeout(50)
         .get_updates_write_timeout(8)
         .get_updates_pool_timeout(3)
-        .concurrent_updates(UserScopedUpdateProcessor(max_concurrent_updates=16))
+        .concurrent_updates(update_processor)
         .post_init(post_init)
         .build()
     )
+    update_processor.bot = app.bot
     app.add_error_handler(global_error_handler)
 
     # A pending contact keyboard is dismissed on the user's next non-contact
