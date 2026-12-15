@@ -3019,6 +3019,26 @@ class SubscriptionFeatureTests(unittest.TestCase):
         self.assertTrue(context.user_data["gift_waiting_phone"])
         self.assertEqual(context.user_data["gift_offer_url"], "https://example.test")
 
+    def test_start_removes_legacy_phone_keyboard_without_tracking_record(self):
+        from telegram import ReplyKeyboardRemove
+        from handlers.user import cancel_phone_confirmation_on_interaction
+
+        user = FakeUser(8184, "Legacy Phone User", "legacy_phone_user")
+        message = FakeMessage("/start")
+        update = SimpleNamespace(
+            effective_user=user,
+            effective_chat=SimpleNamespace(type="private"),
+            message=message,
+            update_id=818400,
+        )
+        context = SimpleNamespace(user_data={}, bot=FakeBot())
+
+        asyncio.run(cancel_phone_confirmation_on_interaction(update, context))
+
+        self.assertEqual(len(message.replies), 1)
+        self.assertEqual(message.replies[0][0], "تم تحديث القائمة.")
+        self.assertIsInstance(message.replies[0][1]["reply_markup"], ReplyKeyboardRemove)
+
     def test_any_message_during_phone_wait_cancels_and_hides_keyboard(self):
         from telegram import ReplyKeyboardRemove
         from handlers.user import cancel_phone_confirmation_on_interaction, handle_text
