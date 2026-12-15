@@ -500,28 +500,17 @@ async def safe_send(bot, chat_id, **kwargs):
 
 
 def build_channels_keyboard(include_back: bool = False) -> InlineKeyboardMarkup:
-    """يبني لوحة مفاتيح القنوات العامة مع زر الاشتراك بالقنوات الخاصة"""
-    channels = load_public_channels()
-    kbd = []
-
-    if channels:
-        row = []
-        for ch in channels:
-            row.append(InlineKeyboardButton(ch["name"], url=ch["url"], style="danger"))
-            if len(row) == 3:
-                kbd.append(row)
-                row = []
-        if row:
-            kbd.append(row)
-    kbd.append(
+    """Build the main menu, keeping public channel links on their own screen."""
+    kbd = [
+        [InlineKeyboardButton("القنوات العامة المجانية", callback_data="public_channels")],
         [
             InlineKeyboardButton(
                 "🔒💎الـقـنـوات الـخـاصـة💎🔒",
                 callback_data="private_channels",
                 style="primary",
             )
-        ]
-    )
+        ],
+    ]
     # حالة الاشتراك - أزرق
     kbd.append(
         [
@@ -561,3 +550,25 @@ def build_channels_keyboard(include_back: bool = False) -> InlineKeyboardMarkup:
         )
 
     return InlineKeyboardMarkup(kbd)
+
+
+def build_public_channels_keyboard(include_back: bool = True) -> InlineKeyboardMarkup:
+    """Build a page containing all configured public channels and a main-menu button."""
+    channels = load_public_channels()
+    keyboard = []
+    row = []
+    for channel in channels:
+        row.append(
+            InlineKeyboardButton(channel["name"], url=channel["url"], style="danger")
+        )
+        if len(row) == 3:
+            keyboard.append(row)
+            row = []
+    if row:
+        keyboard.append(row)
+
+    if include_back:
+        keyboard.append(
+            [InlineKeyboardButton(BTNS.get("btn_back", "🔙 رجوع"), callback_data="main_menu")]
+        )
+    return InlineKeyboardMarkup(keyboard)
