@@ -473,6 +473,7 @@ def _render_post_fans(rows: list[Any], total: int, message_id: int) -> str:
         emoji = REACTIONS.get(row["reaction"], row["reaction"])
         cards.append(
             f"المستخدم: {emoji} {name or 'اسم غير متوفر'}\n"
+            f"اليوزرنيم: {username}\n"
             f"🕒الوقت: {_format_reaction_time(row['updated_at'])}\n"
             f"معرّف تلغرام: <code>{row['user_id']}</code>{phone}\n"
             f"القناة: {title}"
