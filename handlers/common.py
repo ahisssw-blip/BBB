@@ -518,15 +518,6 @@ def build_channels_keyboard(include_back: bool = False) -> InlineKeyboardMarkup:
             InlineKeyboardButton(
                 "🔒💎الـقـنـوات الـخـاصـة💎🔒",
                 callback_data="private_channels",
-                style="danger",
-            )
-        ]
-    )
-    kbd.append(
-        [
-            InlineKeyboardButton(
-                "🎁 إدخال كود اشتراك هدية",
-                callback_data="gift_code",
                 style="primary",
             )
         ]
@@ -538,6 +529,14 @@ def build_channels_keyboard(include_back: bool = False) -> InlineKeyboardMarkup:
                 "📋 حـالـة اشـتـراكـي 📋",
                 callback_data="subscription_status",
                 style="success",
+            )
+        ]
+    )
+    kbd.append(
+        [
+            InlineKeyboardButton(
+                "🎁 إدخال كود اشتراك هدية",
+                callback_data="gift_code",
             )
         ]
     )
@@ -556,7 +555,7 @@ def build_channels_keyboard(include_back: bool = False) -> InlineKeyboardMarkup:
             [
                 InlineKeyboardButton(
                     BTNS.get("btn_back", "🔙 رجوع"),
-                    callback_data="main_menu",
+                    callback_data="private_channels",
                 )
             ]
         )
