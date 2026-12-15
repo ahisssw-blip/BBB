@@ -502,12 +502,18 @@ async def safe_send(bot, chat_id, **kwargs):
 def build_channels_keyboard(include_back: bool = False) -> InlineKeyboardMarkup:
     """Build the main menu, keeping public channel links on their own screen."""
     kbd = [
-        [InlineKeyboardButton("القنوات العامة المجانية", callback_data="public_channels")],
+    [
+        InlineKeyboardButton(
+            "القنوات العامة المجانية",
+            callback_data="public_channels",
+            style="success"
+        )
+    ],
         [
             InlineKeyboardButton(
                 "🔒💎الـقـنـوات الـخـاصـة💎🔒",
                 callback_data="private_channels",
-                style="primary",
+                style="danger",
             )
         ],
     ]
@@ -559,7 +565,7 @@ def build_public_channels_keyboard(include_back: bool = True) -> InlineKeyboardM
     row = []
     for channel in channels:
         row.append(
-            InlineKeyboardButton(channel["name"], url=channel["url"], style="danger")
+            InlineKeyboardButton(channel["name"], url=channel["url"], style="success")
         )
         if len(row) == 3:
             keyboard.append(row)
