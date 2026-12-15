@@ -556,6 +556,7 @@ async def show_public_channels(update: Update, context: ContextTypes.DEFAULT_TYP
     channels_available = any(
         button.url for row in keyboard.inline_keyboard for button in row
     )
+    
     text = (
         "📢 <b>القنوات العامة المجانية</b>\n\n🔴 <b>سنقوم بالنشر يومياً على إحدى هذه القنوات؛</b>\nيمكنك الإشتراك بهم حميعاً 🔥\n\nاضغط على أي قناة للانتقال إليها مباشرة."
         if channels_available
@@ -563,10 +564,10 @@ async def show_public_channels(update: Update, context: ContextTypes.DEFAULT_TYP
     )
     if update.callback_query:
         await safe_edit_message_text(
-            update.callback_query, text, reply_markup=keyboard
+            update.callback_query, text, reply_markup=keyboard, parse_mode=ParseMode.HTML
         )
     elif update.effective_message:
-        await update.effective_message.reply_text(text, reply_markup=keyboard)
+        await update.effective_message.reply_text(text, reply_markup=keyboard, parse_mode=ParseMode.HTML)
 
 
 def _entities_after_prefix(entities, prefix: str, bot):
