@@ -2633,6 +2633,28 @@ class SubscriptionFeatureTests(unittest.TestCase):
         database.close_db()
         self.temp_dir.cleanup()
 
+    def test_post_fans_by_link_displays_available_username(self):
+        from handlers.publisher import _render_post_fans
+
+        text = _render_post_fans(
+            [
+                {
+                    "first_name": "Reactor",
+                    "last_name": "One",
+                    "username": "reactor_one",
+                    "phone": "",
+                    "channel_title": "Test Channel",
+                    "reaction": "heart",
+                    "updated_at": "2026-01-01T12:00:00+00:00",
+                    "user_id": 8188,
+                }
+            ],
+            total=1,
+            message_id=9001,
+        )
+
+        self.assertIn("اليوزرنيم: @reactor_one", text)
+
     def test_partial_payment_status_is_visible_and_audited(self):
         database.db_set_subscription_payment_status(4242, 777, "10", "5", "USD", "دفعة أولى")
         status = database.db_get_subscription_status(4242)
