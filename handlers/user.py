@@ -996,7 +996,7 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         context.user_data["sub_type"] = "VIP"
 
         back_kbd = InlineKeyboardMarkup(
-            [[InlineKeyboardButton("🔙 رجوع", callback_data="main_menu")]]
+            [[InlineKeyboardButton("🔙 رجوع", callback_data="private_channels")]]
         )
 
         if method == "usdt":
