@@ -63,6 +63,7 @@ from handlers.admin import (
 from database import db_get_user_for_ban
 from handlers.common import (
     build_channels_keyboard,
+    build_public_channels_keyboard,
     run_broadcast,
     safe_edit_message_text,
     safe_send,
@@ -550,6 +551,24 @@ async def show_main_menu(update: Update, context: ContextTypes.DEFAULT_TYPE):
         )
 
 
+async def show_public_channels(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    keyboard = build_public_channels_keyboard(include_back=True)
+    channels_available = any(
+        button.url for row in keyboard.inline_keyboard for button in row
+    )
+    text = (
+        "📢 القنوات العامة المجانية\n\nاختر القناة التي تريد الانضمام إليها."
+        if channels_available
+        else "لا توجد قنوات عامة مجانية متاحة حالياً."
+    )
+    if update.callback_query:
+        await safe_edit_message_text(
+            update.callback_query, text, reply_markup=keyboard
+        )
+    elif update.effective_message:
+        await update.effective_message.reply_text(text, reply_markup=keyboard)
+
+
 def _entities_after_prefix(entities, prefix: str, bot):
     """Copy Telegram entities while adjusting offsets after removing a text prefix."""
     prefix_units = len(prefix.encode("utf-16-le")) // 2
@@ -939,6 +958,9 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         ):
             context.user_data.pop(key, None)
         await show_main_menu(update, context)
+
+    elif data == "public_channels":
+        await show_public_channels(update, context)
 
     elif data == "private_sub":
         await show_single_private_sub(update, context)
