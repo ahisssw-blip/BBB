@@ -1836,18 +1836,40 @@ class BotIntegrationTests(unittest.TestCase):
         self.assertTrue(welcome.startswith("✨ *أهـلاً و سـهـلاً Alice!* ✨"))
         self.assertNotIn("{first_name}", welcome)
 
-    def test_10_channel_buttons_keep_three_columns_and_main_actions_last(self):
+    def test_10_public_channels_are_grouped_behind_one_main_menu_button(self):
         markup = main.build_channels_keyboard()
         rows = markup.inline_keyboard
-        channel_rows = rows[:-4]
-        self.assertTrue(all(1 <= len(row) <= 3 for row in channel_rows))
-        self.assertTrue(all(len(row) == 3 for row in channel_rows[:-1]))
-        self.assertEqual(rows[-4][0].callback_data, "private_channels")
-        self.assertEqual(rows[-4][0].style, "danger")
-        self.assertEqual(rows[-3][0].callback_data, "gift_code")
-        self.assertEqual(rows[-2][0].callback_data, "subscription_status")
-        self.assertEqual(rows[-1][0].callback_data, "support")
-        self.assertNotIn("private_sub", [row[0].callback_data for row in rows])
+        self.assertEqual(rows[0][0].text, "القنوات العامة المجانية")
+        self.assertEqual(rows[0][0].callback_data, "public_channels")
+        callbacks = [button.callback_data for row in rows for button in row]
+        self.assertIn("private_channels", callbacks)
+        self.assertIn("gift_code", callbacks)
+        self.assertIn("subscription_status", callbacks)
+        self.assertIn("support", callbacks)
+        self.assertNotIn("private_sub", callbacks)
+
+    def test_public_channels_subpage_lists_all_channels_and_back_button(self):
+        from handlers.common import build_public_channels_keyboard
+        from handlers.user import show_public_channels
+
+        channels = [
+            {"name": f"Channel {index}", "url": f"https://t.me/channel_{index}"}
+            for index in range(1, 5)
+        ]
+        with patch("handlers.common.load_public_channels", return_value=channels):
+            markup = build_public_channels_keyboard()
+
+        buttons = [button for row in markup.inline_keyboard for button in row]
+        channel_buttons = [button for button in buttons if button.url]
+        self.assertEqual([button.url for button in channel_buttons], [item["url"] for item in channels])
+        self.assertTrue(all(1 <= len(row) <= 3 for row in markup.inline_keyboard[:-1]))
+        self.assertEqual(markup.inline_keyboard[-1][0].callback_data, "main_menu")
+
+        query = FakeQuery("public_channels")
+        update = SimpleNamespace(callback_query=query, effective_message=query.message)
+        with patch("handlers.common.load_public_channels", return_value=channels):
+            asyncio.run(show_public_channels(update, SimpleNamespace()))
+        self.assertIn("القنوات العامة المجانية", query.edits[0][0])
 
     def test_11_start_command_renders_welcome_and_keyboard(self):
         user = FakeUser(1101, "Alice")
