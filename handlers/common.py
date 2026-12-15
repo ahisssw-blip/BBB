@@ -504,7 +504,7 @@ def build_channels_keyboard(include_back: bool = False) -> InlineKeyboardMarkup:
     kbd = [
     [
         InlineKeyboardButton(
-            "القنوات العامة المجانية",
+            "🆓 الـقـنـوات الـمـجـانـيـة 🆓",
             callback_data="public_channels",
             style="success"
         )
@@ -530,7 +530,7 @@ def build_channels_keyboard(include_back: bool = False) -> InlineKeyboardMarkup:
     kbd.append(
         [
             InlineKeyboardButton(
-                "🎁 إدخال كود اشتراك هدية",
+                "🎁 كـود هـديـة 🎁",
                 callback_data="gift_code",
             )
         ]
