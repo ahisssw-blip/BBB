@@ -6,10 +6,18 @@ import json
 import logging
 import tempfile
 import os
+from contextvars import ContextVar
 from pathlib import Path
 from functools import wraps
 
-from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup, KeyboardButton, ReplyKeyboardMarkup
+from telegram import (
+    Update,
+    InlineKeyboardButton,
+    InlineKeyboardMarkup,
+    KeyboardButton,
+    ReplyKeyboardMarkup,
+    ReplyKeyboardRemove,
+)
 from telegram.constants import ParseMode
 from telegram.error import BadRequest, Forbidden, TelegramError
 from telegram.ext import Application, ContextTypes
@@ -36,11 +44,135 @@ from database import (
     db_increment_temp_message_deletion_attempt,
     db_is_broadcast_target,
     db_mark_phone_confirmation_keyboard_shown,
+    db_clear_phone_confirmation_keyboard,
 )
 from locales import TEXT
 
 logger = logging.getLogger(__name__)
 MAX_TEMP_DELETE_ATTEMPTS = 5
+_PHONE_KEYBOARD_REMOVAL_TARGET = ContextVar("phone_keyboard_removal_target", default=None)
+_ORIGINAL_BOT_SEND_MESSAGE = {}
+
+
+def mark_phone_keyboard_removal_target(user_id: int) -> None:
+    _PHONE_KEYBOARD_REMOVAL_TARGET.set(int(user_id))
+
+
+def begin_phone_keyboard_removal_update():
+    return _PHONE_KEYBOARD_REMOVAL_TARGET.set(None)
+
+
+async def finish_phone_keyboard_removal_update(bot, token) -> None:
+    target_user_id = _PHONE_KEYBOARD_REMOVAL_TARGET.get()
+    try:
+        if target_user_id is not None:
+            _PHONE_KEYBOARD_REMOVAL_TARGET.set(None)
+            original_send = _ORIGINAL_BOT_SEND_MESSAGE.get(id(bot), bot.send_message)
+            try:
+                removal_message = await original_send(
+                    chat_id=int(target_user_id),
+                    text="\u2063",
+                    reply_markup=ReplyKeyboardRemove(),
+                    disable_notification=True,
+                )
+            except TelegramError:
+                logger.exception(
+                    "Could not send fallback phone-keyboard removal to user_id=%s",
+                    target_user_id,
+                )
+                return
+
+            await asyncio.to_thread(db_clear_phone_confirmation_keyboard, int(target_user_id))
+            try:
+                await bot.delete_message(
+                    chat_id=int(target_user_id),
+                    message_id=removal_message.message_id,
+                )
+            except TelegramError:
+                logger.warning(
+                    "Fallback phone-keyboard removal was sent but could not be deleted for user_id=%s",
+                    target_user_id,
+                    exc_info=True,
+                )
+    finally:
+        _PHONE_KEYBOARD_REMOVAL_TARGET.reset(token)
+
+
+def install_phone_keyboard_removal_middleware(bot) -> None:
+    """Attach keyboard removal to the next normal bot reply in the current update."""
+    if id(bot) in _ORIGINAL_BOT_SEND_MESSAGE:
+        return
+
+    bot_class = type(bot)
+    original_class_send = getattr(
+        bot_class, "_phone_keyboard_original_send_message", None
+    )
+    if original_class_send is None:
+        original_class_send = bot_class.send_message
+        setattr(bot_class, "_phone_keyboard_original_send_message", original_class_send)
+
+        async def send_message_with_keyboard_removal(self, chat_id, *args, **kwargs):
+            original_send = _ORIGINAL_BOT_SEND_MESSAGE.get(id(self))
+            if original_send is None:
+                return await original_class_send(self, chat_id, *args, **kwargs)
+
+            target_user_id = _PHONE_KEYBOARD_REMOVAL_TARGET.get()
+            try:
+                target_chat_id = int(chat_id)
+            except (TypeError, ValueError):
+                target_chat_id = None
+
+            if target_user_id is None or target_chat_id != int(target_user_id):
+                return await original_send(chat_id, *args, **kwargs)
+
+            reply_markup = kwargs.get("reply_markup")
+            _PHONE_KEYBOARD_REMOVAL_TARGET.set(None)
+            if reply_markup is None or isinstance(reply_markup, ReplyKeyboardRemove):
+                if reply_markup is None:
+                    kwargs["reply_markup"] = ReplyKeyboardRemove()
+                try:
+                    result = await original_send(chat_id, *args, **kwargs)
+                except TelegramError:
+                    _PHONE_KEYBOARD_REMOVAL_TARGET.set(target_user_id)
+                    raise
+                await asyncio.to_thread(
+                    db_clear_phone_confirmation_keyboard, int(target_user_id)
+                )
+                return result
+
+            try:
+                removal_message = await original_send(
+                    chat_id=int(target_user_id),
+                    text="\u2063",
+                    reply_markup=ReplyKeyboardRemove(),
+                    disable_notification=True,
+                )
+            except TelegramError:
+                logger.exception(
+                    "Could not send phone-keyboard removal before an inline reply to user_id=%s",
+                    target_user_id,
+                )
+                _PHONE_KEYBOARD_REMOVAL_TARGET.set(target_user_id)
+            else:
+                await asyncio.to_thread(
+                    db_clear_phone_confirmation_keyboard, int(target_user_id)
+                )
+                try:
+                    await self.delete_message(
+                        chat_id=int(target_user_id),
+                        message_id=removal_message.message_id,
+                    )
+                except TelegramError:
+                    logger.warning(
+                        "Phone-keyboard removal message could not be deleted for user_id=%s",
+                        target_user_id,
+                        exc_info=True,
+                    )
+            return await original_send(chat_id, *args, **kwargs)
+
+        setattr(bot_class, "send_message", send_message_with_keyboard_removal)
+
+    _ORIGINAL_BOT_SEND_MESSAGE[id(bot)] = original_class_send.__get__(bot, bot_class)
 
 
 def phone_confirmation_keyboard() -> ReplyKeyboardMarkup:
