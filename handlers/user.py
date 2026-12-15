@@ -1503,7 +1503,7 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
                     )
                 context.user_data["gift_waiting_phone"] = True
                 await update.message.reply_text(
-                    "✅ تم قبول الكود. أرسل رقم هاتفك للتحقق واستلام العرض."
+                    "✅ تم قبول الكود."
                     if offer_url
                     else "✅ تم قبول الكود وتفعيل اشتراكك مباشرة."
                 )
